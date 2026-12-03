@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { 
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -18,22 +18,22 @@ import {
 } from "@/components/ui/dialog";
 import { clearDb } from "@/lib/db/index";
 import { getCustomFields, addCustomField, deleteCustomFields, updateCustomField, CustomFieldDef } from "@/lib/db/queries";
-import { 
-  getStoredCredentials, 
+import {
+  getStoredCredentials,
   markSupabaseConfigured,
-  testConnection, 
-  disconnectSupabase 
+  testConnection,
+  disconnectSupabase
 } from "@/lib/supabase";
 import { useStore } from "@/store";
-import { 
-  Trash2, 
-  Database, 
-  Globe, 
-  Key, 
-  CheckCircle2, 
-  XCircle, 
-  RefreshCw, 
-  LogOut, 
+import {
+  Trash2,
+  Database,
+  Globe,
+  Key,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+  LogOut,
   AlertTriangle,
   Lock,
   Check,
@@ -477,11 +477,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
             <form onSubmit={handleSaveBusinessProfile} className="space-y-4">
               {profileFeedback && (
                 <div
-                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                    profileFeedback.success
-                      ? "bg-emerald-950/40 border border-emerald-800 text-emerald-300"
-                      : "bg-amber-950/40 border border-amber-800 text-amber-300"
-                  }`}
+                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${profileFeedback.success
+                    ? "bg-emerald-950/40 border border-emerald-800 text-emerald-300"
+                    : "bg-amber-950/40 border border-amber-800 text-amber-300"
+                    }`}
                 >
                   {profileFeedback.success ? (
                     <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -618,7 +617,7 @@ export function Settings({ onDisconnect }: SettingsProps) {
           )}
         </CardContent>
       </Card>
-      
+
       {/* 1. SOFTWARE LICENSE & DEVICE SEAT */}
       <LicenseSettingsSection />
 
@@ -660,11 +659,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
         <CardContent className="space-y-4">
           {passFeedback && (
             <div
-              className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                passFeedback.success
-                  ? "bg-emerald-950/40 border border-emerald-800 text-emerald-300"
-                  : "bg-amber-950/40 border border-amber-800 text-amber-300"
-              }`}
+              className={`p-3 rounded-xl text-xs flex items-center gap-2 ${passFeedback.success
+                ? "bg-emerald-950/40 border border-emerald-800 text-emerald-300"
+                : "bg-amber-950/40 border border-amber-800 text-amber-300"
+                }`}
             >
               <span>{passFeedback.message}</span>
             </div>
@@ -738,10 +736,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
               Live cloud database credentials. Modifying credentials updates sync immediately.
             </CardDescription>
           </div>
-          <Button 
-            variant="outline" 
-            size="sm" 
-            onClick={handleDisconnect} 
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleDisconnect}
             title="Disconnect current database and re-run onboarding flow"
             className="text-zinc-400 hover:text-white border-zinc-700 hover:bg-zinc-800 self-start sm:self-auto cursor-pointer"
           >
@@ -756,7 +754,7 @@ export function Settings({ onDisconnect }: SettingsProps) {
                 <Globe className="h-4 w-4 text-emerald-400" />
                 Supabase Project URL
               </Label>
-              <Input 
+              <Input
                 value={supabaseUrl}
                 onChange={e => setSupabaseUrl(e.target.value)}
                 placeholder="https://your-project.supabase.co"
@@ -767,7 +765,7 @@ export function Settings({ onDisconnect }: SettingsProps) {
                 <Key className="h-4 w-4 text-emerald-400" />
                 Publishable / Anon API Key
               </Label>
-              <Input 
+              <Input
                 type="password"
                 value={supabaseKey}
                 onChange={e => setSupabaseKey(e.target.value)}
@@ -777,11 +775,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
           </div>
 
           {connStatus && (
-            <div className={`p-3 rounded-lg flex items-center gap-2.5 text-xs sm:text-sm ${
-              connStatus.success 
-                ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60' 
-                : 'bg-rose-950/40 text-rose-300 border border-rose-800/60'
-            }`}>
+            <div className={`p-3 rounded-lg flex items-center gap-2.5 text-xs sm:text-sm ${connStatus.success
+              ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
+              : 'bg-rose-950/40 text-rose-300 border border-rose-800/60'
+              }`}>
               {connStatus.success ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
               ) : (
@@ -792,8 +789,8 @@ export function Settings({ onDisconnect }: SettingsProps) {
           )}
 
           <div className="flex flex-wrap gap-3 pt-2">
-            <Button 
-              onClick={handleSaveSupabaseConfig} 
+            <Button
+              onClick={handleSaveSupabaseConfig}
               disabled={savingConn || !supabaseUrl || !supabaseKey}
               className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
             >
@@ -809,9 +806,9 @@ export function Settings({ onDisconnect }: SettingsProps) {
                 </span>
               )}
             </Button>
-            <Button 
-              variant="secondary" 
-              onClick={handleTestConnection} 
+            <Button
+              variant="secondary"
+              onClick={handleTestConnection}
               disabled={testingConn || !supabaseUrl || !supabaseKey}
               className="cursor-pointer"
             >
@@ -882,11 +879,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
         </CardHeader>
         <CardContent className="space-y-4">
           {schemaHealth && (
-            <div className={`p-4 rounded-xl border text-xs sm:text-sm space-y-2 ${
-              schemaHealth.isFit
-                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-300'
-                : 'bg-amber-950/30 border-amber-800/60 text-amber-300'
-            }`}>
+            <div className={`p-4 rounded-xl border text-xs sm:text-sm space-y-2 ${schemaHealth.isFit
+              ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-300'
+              : 'bg-amber-950/30 border-amber-800/60 text-amber-300'
+              }`}>
               <div className="flex items-center gap-2 font-medium">
                 {schemaHealth.isFit ? (
                   <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -894,8 +890,8 @@ export function Settings({ onDisconnect }: SettingsProps) {
                   <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
                 )}
                 <span>
-                  {schemaHealth.isFit 
-                    ? `Schema is fully up to date (${schemaHealth.verifiedTablesCount || 26}/${schemaHealth.totalTables || 26} tables, ${schemaHealth.verifiedColumnsCount || 295}/${schemaHealth.totalColumns || 295} columns verified)` 
+                  {schemaHealth.isFit
+                    ? `Schema is fully up to date (${schemaHealth.verifiedTablesCount || 26}/${schemaHealth.totalTables || 26} tables, ${schemaHealth.verifiedColumnsCount || 295}/${schemaHealth.totalColumns || 295} columns verified)`
                     : `Schema requires attention: ${schemaHealth.summary}`}
                 </span>
               </div>
@@ -921,11 +917,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
           )}
 
           {syncFeedback && (
-            <div className={`p-3 rounded-lg flex items-center gap-2 text-xs ${
-              syncFeedback.success
-                ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
-                : 'bg-rose-950/40 text-rose-300 border border-rose-800/60'
-            }`}>
+            <div className={`p-3 rounded-lg flex items-center gap-2 text-xs ${syncFeedback.success
+              ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
+              : 'bg-rose-950/40 text-rose-300 border border-rose-800/60'
+              }`}>
               {syncFeedback.success ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
               ) : (
@@ -983,10 +978,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
           <div className="flex flex-wrap items-end gap-4">
             <div className="space-y-2 flex-1 min-w-[200px]">
               <Label>Field Name</Label>
-              <Input 
-                value={newFieldName} 
-                onChange={e => setNewFieldName(e.target.value)} 
-                placeholder="e.g. Plywood Grade" 
+              <Input
+                value={newFieldName}
+                onChange={e => setNewFieldName(e.target.value)}
+                placeholder="e.g. Plywood Grade"
               />
             </div>
             <div className="space-y-2 w-48">
@@ -1026,18 +1021,18 @@ export function Settings({ onDisconnect }: SettingsProps) {
                     </p>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       onClick={() => handleOpenEditField(f)}
                       title="Edit Custom Field"
                       className="cursor-pointer hover:bg-zinc-800 text-zinc-400 hover:text-white"
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       onClick={() => handleDeleteField(f.id)}
                       title="Delete Custom Field"
                       className="cursor-pointer hover:bg-rose-950/40 text-destructive"
@@ -1153,10 +1148,10 @@ export function Settings({ onDisconnect }: SettingsProps) {
             <div>
               <CardTitle className="flex items-center gap-2 text-zinc-100">
                 <Keyboard className="h-5 w-5 text-emerald-400" />
-                Keyboard Shortcuts (TallyPrime Mode)
+                Keyboard Shortcuts
               </CardTitle>
               <CardDescription className="mt-1">
-                Navigate vouchers, reports, masters, and quick entries using classic TallyPrime function and Alt/Ctrl keystrokes.
+                Navigate vouchers, reports, masters, and quick entries using Alt/Ctrl keystrokes.
               </CardDescription>
             </div>
             <div className="flex items-center gap-2">
@@ -1241,8 +1236,8 @@ export function Settings({ onDisconnect }: SettingsProps) {
           </div>
 
           <div className="flex gap-4">
-            <Button 
-              onClick={handleClean} 
+            <Button
+              onClick={handleClean}
               variant="destructive"
               disabled={wiping}
               className="bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"

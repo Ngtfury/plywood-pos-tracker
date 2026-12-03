@@ -107,11 +107,10 @@ export function GoToPalette({ open, onOpenChange }: GoToPaletteProps) {
                 type="button"
                 onClick={() => handleSelect(dest)}
                 onMouseEnter={() => setActiveIndex(idx)}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                  idx === activeIndex
-                    ? "bg-emerald-600/20 border border-emerald-500/40 text-white"
-                    : "border border-transparent hover:bg-zinc-800/60 text-zinc-300"
-                }`}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${idx === activeIndex
+                  ? "bg-emerald-600/20 border border-emerald-500/40 text-white"
+                  : "border border-transparent hover:bg-zinc-800/60 text-zinc-300"
+                  }`}
               >
                 <div className="min-w-0 pr-3">
                   <div className="text-xs font-semibold truncate">{dest.title}</div>
@@ -148,7 +147,7 @@ export function ShortcutsHelpModal({ open, onOpenChange }: ShortcutsHelpModalPro
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <Keyboard className="h-5 w-5 text-emerald-400" />
-            <span>TallyPrime Keyboard Shortcuts Reference</span>
+            <span>Keyboard Shortcuts Reference</span>
           </DialogTitle>
         </DialogHeader>
 
