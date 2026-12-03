@@ -18,7 +18,7 @@ import {
 import {
   PlusCircle, Layers, Sparkles, ChevronDown, ChevronRight, Pencil, Search, Trash2,
 } from "lucide-react";
-import type { Product, ProductVariant } from "@/lib/db/erp";
+import type { Product, ProductVariant, UnitOfMeasurement } from "@/lib/db/erp";
 import {
   INVENTORY_CATEGORIES,
   PLYWOOD_SIZES,
@@ -31,6 +31,7 @@ import {
   getProductVariants,
   upsertProductVariant,
   deleteProductVariant,
+  getUnitsOfMeasurement,
 } from "@/lib/db/inventory";
 
 export function Products() {
@@ -40,6 +41,7 @@ export function Products() {
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<Product[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
   const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
@@ -89,10 +91,11 @@ export function Products() {
 
   const loadData = () => {
     setLoading(true);
-    Promise.all([getProducts(), getProductVariants()])
-      .then(([pList, vList]) => {
+    Promise.all([getProducts(), getProductVariants(), getUnitsOfMeasurement()])
+      .then(([pList, vList, uList]) => {
         setProducts(pList);
         setVariants(vList);
+        setUnits(uList.filter((u) => u.is_active !== false));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -706,15 +709,17 @@ export function Products() {
                   <Label>Primary Unit of Measurement *</Label>
                   <Select value={prodUnit} onValueChange={setProdUnit}>
                     <SelectTrigger className="h-8 text-xs">
-                      <SelectValue />
+                      <SelectValue placeholder="Select Unit" />
                     </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="sheets">Sheets</SelectItem>
-                      <SelectItem value="pieces">Pieces</SelectItem>
-                      <SelectItem value="sqft">Sq.Ft</SelectItem>
-                      <SelectItem value="sqm">Sq.M</SelectItem>
-                      <SelectItem value="kg">Kilograms (kg)</SelectItem>
-                      <SelectItem value="litre">Litres</SelectItem>
+                    <SelectContent searchable searchPlaceholder="Search units...">
+                      {units.map((u) => (
+                        <SelectItem key={u.id} value={u.abbreviation}>
+                          {u.name} ({u.abbreviation})
+                        </SelectItem>
+                      ))}
+                      {prodUnit && !units.some((u) => u.abbreviation === prodUnit) && (
+                        <SelectItem value={prodUnit}>{prodUnit}</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>
@@ -899,9 +904,9 @@ export function Products() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1.5">
-                  <Label>Sq.Ft per Sheet (Calculation)</Label>
+                  <Label>Sq.Ft per Sheet</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -910,6 +915,24 @@ export function Products() {
                     onChange={(e) => setVariantSqft(e.target.value)}
                     className="h-8 text-xs font-mono"
                   />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Variant Unit</Label>
+                  <Select value={variantUnit} onValueChange={setVariantUnit}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent searchable searchPlaceholder="Search units...">
+                      {units.map((u) => (
+                        <SelectItem key={u.id} value={u.abbreviation}>
+                          {u.name} ({u.abbreviation})
+                        </SelectItem>
+                      ))}
+                      {variantUnit && !units.some((u) => u.abbreviation === variantUnit) && (
+                        <SelectItem value={variantUnit}>{variantUnit}</SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="space-y-1.5">
                   <Label>Variant SKU</Label>

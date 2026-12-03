@@ -286,8 +286,26 @@ export function Sidebar() {
         })}
       </nav>
 
-      {/* Lock Application Footer */}
-      <div className="px-3 py-3 border-t border-border/60">
+      {/* Shortcuts & Lock Application Footer */}
+      <div className="px-3 py-3 border-t border-border/60 space-y-1">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("erp-open-goto"))}
+            className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
+            title="Universal Go-To Jump (Alt+G)"
+          >
+            <span>Go To</span>
+            <kbd className="px-1 py-0.5 text-[10px] rounded bg-muted/80 border border-border">Alt+G</kbd>
+          </button>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("erp-open-shortcuts-help"))}
+            className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
+            title="TallyPrime Keyboard Shortcuts (F1)"
+          >
+            <span>Shortcuts</span>
+            <kbd className="px-1 py-0.5 text-[10px] rounded bg-muted/80 border border-border">F1</kbd>
+          </button>
+        </div>
         <button
           onClick={lock}
           className="flex w-full items-center gap-3 rounded-md px-4 py-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-rose-400 transition-colors cursor-pointer"

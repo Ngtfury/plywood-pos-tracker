@@ -16,7 +16,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  Users, Landmark, BookOpen, PlusCircle, Lock, Pencil, Scale, Trash2,
+  Users, Landmark, BookOpen, PlusCircle, Lock, Pencil, Scale, Trash2, Search,
 } from "lucide-react";
 import type { Employee, Partner, BankAccount, Account, BusinessEntity, UnitOfMeasurement } from "@/lib/db/erp";
 import {
@@ -48,6 +48,7 @@ export function Masters() {
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<MasterTab>("EMPLOYEES");
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Data
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -341,6 +342,17 @@ export function Masters() {
         </Button>
       </div>
 
+      {/* Search Bar */}
+      <div className="relative max-w-md">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        <Input
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search employees, partners, banks, accounts, or units..."
+          className="pl-9 h-9 text-sm"
+        />
+      </div>
+
       {/* 1. EMPLOYEES TAB */}
       {activeTab === "EMPLOYEES" && (
         <Card>
@@ -375,7 +387,11 @@ export function Masters() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {employees.map((emp) => (
+                {employees.filter((emp) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return [emp.name, emp.designation, emp.phone].filter(Boolean).join(" ").toLowerCase().includes(q);
+                }).map((emp) => (
                   <TableRow key={emp.id} className="hover:bg-muted/40">
                     <TableCell className="font-semibold text-xs">{emp.name}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{emp.designation || "Staff"}</TableCell>
@@ -454,7 +470,11 @@ export function Masters() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {partners.map((ptr) => (
+                {partners.filter((ptr) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return [ptr.name, ptr.phone, ptr.address].filter(Boolean).join(" ").toLowerCase().includes(q);
+                }).map((ptr) => (
                   <TableRow key={ptr.id} className="hover:bg-muted/40">
                     <TableCell className="font-semibold text-xs">{ptr.name}</TableCell>
                     <TableCell className="text-xs">{ptr.phone || "—"}</TableCell>
@@ -543,7 +563,11 @@ export function Masters() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {bankAccounts.map((b) => (
+                {bankAccounts.filter((b) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return [b.bank_name, b.account_no, b.ifsc, b.branch_name].filter(Boolean).join(" ").toLowerCase().includes(q);
+                }).map((b) => (
                   <TableRow key={b.id} className="hover:bg-muted/40">
                     <TableCell className="font-semibold text-xs">{b.bank_name}</TableCell>
                     <TableCell className="font-mono text-xs">{b.account_no}</TableCell>
@@ -623,7 +647,11 @@ export function Masters() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {accounts.map((acc) => (
+                {accounts.filter((acc) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return [acc.name, acc.account_type, acc.sub_type].filter(Boolean).join(" ").toLowerCase().includes(q);
+                }).map((acc) => (
                   <TableRow key={acc.id} className="hover:bg-muted/40">
                     <TableCell className="font-semibold text-xs flex items-center gap-2">
                       {acc.is_system && <Lock className="h-3 w-3 text-muted-foreground" />}
@@ -737,7 +765,11 @@ export function Masters() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {units.map((u) => (
+                {units.filter((u) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return [u.name, u.abbreviation, u.base_unit, u.description].filter(Boolean).join(" ").toLowerCase().includes(q);
+                }).map((u) => (
                   <TableRow key={u.id} className="hover:bg-muted/40">
                     <TableCell className="font-semibold text-xs">{u.name}</TableCell>
                     <TableCell className="font-mono text-xs">{u.abbreviation}</TableCell>

@@ -19,12 +19,12 @@ import {
 import {
   PlusCircle, Trash2, ShoppingCart, Clock, XCircle,
 } from "lucide-react";
-import type { Voucher, Product, ProductVariant } from "@/lib/db/erp";
+import type { Voucher, Product, ProductVariant, UnitOfMeasurement, BankAccount } from "@/lib/db/erp";
 import { getSqftPerSheet } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, getBankAccounts,
 } from "@/lib/db/accounting";
-import { getProducts, getProductVariants } from "@/lib/db/inventory";
+import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
 import { getEntities, Entity } from "@/lib/db/queries";
 
 interface FormLine {
@@ -66,6 +66,8 @@ export function PurchaseVoucher() {
   const [products, setProducts] = useState<Product[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [suppliers, setSuppliers] = useState<Entity[]>([]);
+  const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Dialog State
@@ -75,6 +77,7 @@ export function PurchaseVoucher() {
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [supplierId, setSupplierId] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("credit");
+  const [selectedBankId, setSelectedBankId] = useState("");
   const [paidNow, setPaidNow] = useState("0");
   const [narration, setNarration] = useState("");
   const [reference, setReference] = useState("");
@@ -90,12 +93,17 @@ export function PurchaseVoucher() {
       getProducts(),
       getProductVariants(),
       getEntities(),
+      getUnitsOfMeasurement(),
+      getBankAccounts(selectedEntityId || undefined),
     ])
-      .then(([vList, pList, varList, eList]) => {
+      .then(([vList, pList, varList, eList, uList, bList]) => {
         setVouchers(vList);
         setProducts(pList);
         setVariants(varList);
         setSuppliers(eList.filter((e) => !e.type.toLowerCase().includes("customer")));
+        setUnits(uList.filter((u) => u.is_active !== false));
+        setBankAccounts(bList.filter((b) => b.is_active !== false));
+        if (bList.length > 0 && !selectedBankId) setSelectedBankId(bList[0].id);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -199,7 +207,7 @@ export function PurchaseVoucher() {
         balance_due: balanceDue,
         payment_status: paymentStatus,
         payment_method: paymentMethod,
-        bank_account_id: null,
+        bank_account_id: ["bank", "upi", "cheque"].includes(paymentMethod) ? (selectedBankId || null) : null,
         reference: reference || null,
         narration: narration || null,
         source_transaction_id: null,
@@ -540,7 +548,7 @@ export function PurchaseVoucher() {
 
                       <div className="col-span-4 sm:col-span-2 space-y-1">
                         <Label className="text-[10px]">
-                          Qty ({isPlywood ? "Sheets" : prod?.unit || "Units"}) *
+                          Qty ({isPlywood ? "Sheets" : line.unit || prod?.unit || "Units"}) *
                         </Label>
                         <Input
                           type="number"
@@ -550,6 +558,28 @@ export function PurchaseVoucher() {
                           step="any"
                           className="h-8 text-xs font-semibold"
                         />
+                      </div>
+
+                      <div className="col-span-4 sm:col-span-1 space-y-1">
+                        <Label className="text-[10px]">Unit</Label>
+                        <Select
+                          value={line.unit || prod?.unit || "sheets"}
+                          onValueChange={(val) => updateLine(line.id, { unit: val })}
+                        >
+                          <SelectTrigger className="h-8 text-xs px-2">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent searchable searchPlaceholder="Search unit...">
+                            {units.map((u) => (
+                              <SelectItem key={u.id} value={u.abbreviation}>
+                                {u.abbreviation}
+                              </SelectItem>
+                            ))}
+                            {line.unit && !units.some((u) => u.abbreviation === line.unit) && (
+                              <SelectItem value={line.unit}>{line.unit}</SelectItem>
+                            )}
+                          </SelectContent>
+                        </Select>
                       </div>
 
                       <div className="col-span-4 sm:col-span-2 space-y-1">
@@ -564,9 +594,9 @@ export function PurchaseVoucher() {
                         />
                       </div>
 
-                      <div className="col-span-3 sm:col-span-2 space-y-1">
-                        <Label className="text-[10px]">Line Total (₹)</Label>
-                        <div className="h-8 rounded border bg-background/80 px-2 flex items-center font-bold text-xs">
+                      <div className="col-span-3 sm:col-span-1 space-y-1">
+                        <Label className="text-[10px]">Total (₹)</Label>
+                        <div className="h-8 rounded border bg-background/80 px-2 flex items-center font-bold text-xs truncate">
                           ₹{line.line_total.toLocaleString()}
                         </div>
                       </div>
@@ -605,6 +635,24 @@ export function PurchaseVoucher() {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {["bank", "upi", "cheque"].includes(paymentMethod) && (
+                  <div className="space-y-1">
+                    <Label className="text-xs">Paying Bank Account</Label>
+                    <Select value={selectedBankId} onValueChange={setSelectedBankId}>
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="Select Bank Account" />
+                      </SelectTrigger>
+                      <SelectContent searchable searchPlaceholder="Search banks...">
+                        {bankAccounts.map((b) => (
+                          <SelectItem key={b.id} value={b.id}>
+                            {b.bank_name} ({b.account_no}) — ₹{Number(b.current_balance || 0).toLocaleString()}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
 
                 <div className="space-y-1">
                   <Label className="text-xs">Amount Paid Upfront (₹)</Label>

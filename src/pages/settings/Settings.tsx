@@ -45,7 +45,9 @@ import {
   Mail,
   Phone,
   MapPin,
-  Pencil
+  Pencil,
+  Keyboard,
+  Search
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { IosSpinner } from "@/components/ui/IosSpinner";
@@ -55,6 +57,7 @@ import { checkSchemaHealth, applyMasterSchema, SchemaHealthResult } from "@/lib/
 import { MASTER_SCHEMA_SQL } from "@/lib/db/masterSchemaSql";
 import { getBusinessEntities, upsertBusinessEntity, getErpSettings, saveErpSetting } from "@/lib/db/inventory";
 import { recordAuditLog } from "@/lib/db/audit";
+import { SHORTCUTS_REGISTRY, isShortcutsEnabled, setShortcutsEnabled } from "@/lib/shortcuts";
 
 interface SettingsProps {
   onDisconnect?: () => void;
@@ -116,6 +119,7 @@ export function Settings({ onDisconnect }: SettingsProps) {
   const [syncingSchema, setSyncingSchema] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedSchemaSql, setCopiedSchemaSql] = useState(false);
+  const [shortcutsEnabled, setShortcutsEnabledState] = useState(() => isShortcutsEnabled());
 
   const projectRef = supabaseUrl ? supabaseUrl.replace(/^https?:\/\//, '').split('.')[0] : '';
   const sqlEditorUrl = projectRef && projectRef !== 'placeholder' ? `https://supabase.com/dashboard/project/${projectRef}/sql/new` : 'https://supabase.com/dashboard';
@@ -1141,6 +1145,80 @@ export function Settings({ onDisconnect }: SettingsProps) {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* 5B. TALLYPRIME KEYBOARD SHORTCUTS */}
+      <Card className="border-zinc-800 bg-zinc-950/60">
+        <CardHeader>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-zinc-100">
+                <Keyboard className="h-5 w-5 text-emerald-400" />
+                Keyboard Shortcuts (TallyPrime Mode)
+              </CardTitle>
+              <CardDescription className="mt-1">
+                Navigate vouchers, reports, masters, and quick entries using classic TallyPrime function and Alt/Ctrl keystrokes.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => window.dispatchEvent(new CustomEvent("erp-open-goto"))}
+                className="text-xs cursor-pointer gap-1.5"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Open Go-To (Alt+G)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={shortcutsEnabled ? "default" : "outline"}
+                onClick={() => {
+                  const next = !shortcutsEnabled;
+                  setShortcutsEnabled(next);
+                  setShortcutsEnabledState(next);
+                }}
+                className={
+                  shortcutsEnabled
+                    ? "bg-emerald-600 hover:bg-emerald-500 text-white text-xs cursor-pointer"
+                    : "text-xs cursor-pointer"
+                }
+              >
+                {shortcutsEnabled ? "Shortcuts Enabled" : "Shortcuts Disabled"}
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {(["Vouchers", "Actions", "Navigation"] as const).map(category => {
+            const items = SHORTCUTS_REGISTRY.filter(s => s.category === category);
+            return (
+              <div key={category} className="space-y-2">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  {category}
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {items.map(item => (
+                    <div
+                      key={item.keys}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-zinc-100">{item.label}</p>
+                        <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">{item.description}</p>
+                      </div>
+                      <kbd className="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+                        {item.keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
 
       {/* 6. DATABASE MANAGEMENT (PRODUCTION) */}
       <Card className="border-rose-950/40 bg-zinc-950/40">

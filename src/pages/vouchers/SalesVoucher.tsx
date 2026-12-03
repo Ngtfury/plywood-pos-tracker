@@ -19,7 +19,7 @@ import {
 import {
   PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, Layers, CheckCircle2,
 } from "lucide-react";
-import type { Voucher, VoucherLine, Product, ProductVariant, BankAccount, BusinessEntity, VoucherTaxSplit } from "@/lib/db/erp";
+import type { Voucher, VoucherLine, Product, ProductVariant, BankAccount, BusinessEntity, VoucherTaxSplit, UnitOfMeasurement } from "@/lib/db/erp";
 import {
   getSqftPerSheet, sqftToSqm, SQFT_TO_SQM,
   formatVoucherReference, numberToIndianWords,
@@ -29,11 +29,11 @@ import {
   getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
   getBankAccounts, getVoucherWithLines, getBusinessEntities,
 } from "@/lib/db/accounting";
-import { getProducts, getProductVariants } from "@/lib/db/inventory";
+import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
 import { getEntities } from "@/lib/db/queries";
 import type { Entity } from "@/lib/db/queries";
 
-export type RateUnit = "sqft" | "sqm" | "sheets";
+export type RateUnit = string;
 
 // ---- Local line type for the form ----
 interface FormLine {
@@ -95,11 +95,11 @@ function recalcLine(line: FormLine, variants: ProductVariant[]): FormLine {
   const quantity_sqm = Math.round(quantity_sqft * SQFT_TO_SQM * 10000) / 10000;
 
   // Billable quantity depends on rate_unit
-  let billableQty = quantity_sqft;
-  if (line.rate_unit === "sqm") {
+  let billableQty = line.quantity;
+  if (line.rate_unit === "sqft") {
+    billableQty = quantity_sqft;
+  } else if (line.rate_unit === "sqm") {
     billableQty = quantity_sqm;
-  } else if (line.rate_unit === "sheets") {
-    billableQty = line.quantity;
   }
 
   const baseAmount = Math.round(billableQty * line.rate * 100) / 100;
@@ -140,6 +140,7 @@ export function SalesVoucher() {
   const [allVariants, setAllVariants] = useState<ProductVariant[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [bizEntities, setBizEntities] = useState<BusinessEntity[]>([]);
+  const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
 
   // Form fields
   const [bizEntityId, setBizEntityId] = useState<string>("");
@@ -240,13 +241,14 @@ export function SalesVoucher() {
     setVoucherDate(new Date().toISOString().split("T")[0]);
 
     // Inspect last saved invoice to generate next sequence safely without mutating DB
-    const [ents, prods, variants, banks, bEntities, num] = await Promise.all([
+    const [ents, prods, variants, banks, bEntities, num, uList] = await Promise.all([
       getEntities(),
       getProducts(),
       getProductVariants(),
       getBankAccounts(targetBizId || undefined),
       getBusinessEntities(),
       getNextVoucherNumber("SAL", targetBizId || undefined),
+      getUnitsOfMeasurement(),
     ]);
 
     // Strictly deduplicate products by name, preserving the active product with configured variants
@@ -257,6 +259,7 @@ export function SalesVoucher() {
     setAllVariants(variants);
     setBankAccounts(banks);
     setBizEntities(bEntities);
+    setUnits(uList.filter((u) => u.is_active !== false));
 
     // Derive seller state
     const currentBiz = bEntities.find((b) => b.id === targetBizId);
@@ -1150,7 +1153,14 @@ export function SalesVoucher() {
                           <TableCell className="p-1">
                             <Select
                               value={line.product_id}
-                              onValueChange={(val) => updateLine(line.id, { product_id: val, variant_id: "" })}
+                              onValueChange={(val) => {
+                                const pObj = products.find((p) => p.id === val);
+                                updateLine(line.id, {
+                                  product_id: val,
+                                  variant_id: "",
+                                  rate_unit: pObj && pObj.category !== "plywood" ? (pObj.unit || "pieces") : "sqft",
+                                });
+                              }}
                             >
                               <SelectTrigger className="h-8 text-xs">
                                 <SelectValue placeholder="Product" />
@@ -1211,10 +1221,22 @@ export function SalesVoucher() {
                               <SelectTrigger className="h-8 text-xs w-28 font-medium">
                                 <SelectValue />
                               </SelectTrigger>
-                              <SelectContent>
+                              <SelectContent searchable searchPlaceholder="Search unit...">
                                 <SelectItem value="sqft">per Sq.Ft</SelectItem>
                                 <SelectItem value="sqm">per Sq.M</SelectItem>
                                 <SelectItem value="sheets">per Sheet</SelectItem>
+                                {units
+                                  .filter((u) => !["sqft", "sqm", "sheets"].includes(u.abbreviation))
+                                  .map((u) => (
+                                    <SelectItem key={u.id} value={u.abbreviation}>
+                                      per {u.name} ({u.abbreviation})
+                                    </SelectItem>
+                                  ))}
+                                {line.rate_unit &&
+                                  !["sqft", "sqm", "sheets"].includes(line.rate_unit) &&
+                                  !units.some((u) => u.abbreviation === line.rate_unit) && (
+                                    <SelectItem value={line.rate_unit}>per {line.rate_unit}</SelectItem>
+                                  )}
                               </SelectContent>
                             </Select>
                           </TableCell>

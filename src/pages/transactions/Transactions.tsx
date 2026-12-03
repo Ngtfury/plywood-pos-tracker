@@ -10,7 +10,8 @@ import { getBankAccounts } from "@/lib/db/accounting";
 import type { BankAccount } from "@/lib/db/erp";
 import { useStore } from "@/store";
 import { Button } from "@/components/ui/button";
-import { Pencil, Trash2, Wallet, Landmark } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Pencil, Trash2, Wallet, Landmark, Search } from "lucide-react";
 import { 
   Table, 
   TableBody, 
@@ -31,6 +32,8 @@ export function Transactions() {
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [currentBal, setCurrentBal] = useState<number>(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"ALL" | "IN" | "OUT">("ALL");
   
   const refreshTrigger = useStore(s => s.refreshTrigger);
   const triggerRefresh = useStore(s => s.triggerRefresh);
@@ -158,6 +161,51 @@ export function Transactions() {
         </div>
       </div>
 
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by category, entity, notes, amount, or date..."
+            className="pl-9 h-9 text-sm"
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          {(["ALL", "IN", "OUT"] as const).map((t) => (
+            <Button
+              key={t}
+              type="button"
+              size="sm"
+              variant={typeFilter === t ? "default" : "outline"}
+              onClick={() => setTypeFilter(t)}
+              className="h-8 text-xs cursor-pointer"
+            >
+              {t === "ALL" ? "All" : t === "IN" ? "Income (IN)" : "Expense (OUT)"}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const filteredTransactions = transactions.filter((txn) => {
+          if (typeFilter !== "ALL" && txn.type !== typeFilter) return false;
+          if (!q) return true;
+          const haystack = [
+            txn.category_name,
+            txn.entity_name,
+            txn.notes,
+            String(txn.amount),
+            String(txn.total_amount ?? ""),
+            txn.date,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(q);
+        });
+        return (
       <div className="rounded-md border bg-card overflow-x-auto relative min-h-[300px]">
         {isDeleting && <IosLoadingOverlay text="Deleting transactions..." />}
 
@@ -171,10 +219,10 @@ export function Transactions() {
                 <input 
                   type="checkbox" 
                   className="rounded border-gray-300"
-                  checked={transactions.length > 0 && selectedIds.size === transactions.length}
+                  checked={filteredTransactions.length > 0 && filteredTransactions.every(t => selectedIds.has(t.id))}
                   onChange={(e) => {
                     if (e.target.checked) {
-                      setSelectedIds(new Set(transactions.map(t => t.id)));
+                      setSelectedIds(new Set(filteredTransactions.map(t => t.id)));
                     } else {
                       setSelectedIds(new Set());
                     }
@@ -193,14 +241,14 @@ export function Transactions() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {transactions.length === 0 ? (
+            {filteredTransactions.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={10} className="h-24 text-center">
                   No transactions found.
                 </TableCell>
               </TableRow>
             ) : (
-              transactions.map((txn) => (
+              filteredTransactions.map((txn) => (
                 <TableRow 
                   key={txn.id} 
                   style={{ backgroundColor: txn.category_color ? `${txn.category_color}15` : undefined }}
@@ -329,6 +377,8 @@ export function Transactions() {
         </Table>
         )}
       </div>
+        );
+      })()}
       {editingTransaction && (
         <QuickEntryModal
           type={editingTransaction.type}
