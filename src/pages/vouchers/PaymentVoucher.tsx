@@ -17,11 +17,11 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  ArrowUpFromLine, PlusCircle, Ban, CheckCircle2, Trash2
+  ArrowUpFromLine, PlusCircle, Ban, CheckCircle2, Trash2, Pencil
 } from "lucide-react";
-import type { Voucher, BankAccount } from "@/lib/db/erp";
+import type { Voucher } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, getBankAccounts
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher
 } from "@/lib/db/accounting";
 import { getEntities, Entity } from "@/lib/db/queries";
 
@@ -33,11 +33,11 @@ export function PaymentVoucher() {
   const [loading, setLoading] = useState(true);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [parties, setParties] = useState<Entity[]>([]);
-  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [openPurchases, setOpenPurchases] = useState<Voucher[]>([]);
 
   // Dialog State
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
@@ -45,7 +45,6 @@ export function PaymentVoucher() {
   const [selectedPurchaseId, setSelectedPurchaseId] = useState<string>("none");
   const [amount, setAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"bank" | "cash" | "upi">("bank");
-  const [selectedBankId, setSelectedBankId] = useState("");
   const [reference, setReference] = useState("");
   const [narration, setNarration] = useState("");
 
@@ -57,16 +56,14 @@ export function PaymentVoucher() {
         businessEntityId: selectedEntityId || undefined,
       }),
       getEntities(),
-      getBankAccounts(selectedEntityId || undefined),
       getVouchers({
         voucherType: "purchase",
         businessEntityId: selectedEntityId || undefined,
       }),
     ])
-      .then(([payList, entList, bankList, purList]) => {
+      .then(([payList, entList, purList]) => {
         setVouchers(payList);
         setParties(entList);
-        setBankAccounts(bankList);
         setOpenPurchases(purList.filter((p) => Number(p.balance_due) > 0));
       })
       .catch(console.error)
@@ -85,6 +82,7 @@ export function PaymentVoucher() {
       alert("Please select an Operating Business Entity from the top header.");
       return;
     }
+    setEditingVoucherId(null);
     try {
       const nextNum = await getNextVoucherNumber("PAY");
       setVoucherNumber(nextNum);
@@ -96,9 +94,21 @@ export function PaymentVoucher() {
     setSelectedPurchaseId("none");
     setAmount("");
     setPaymentMethod("bank");
-    setSelectedBankId(bankAccounts[0]?.id || "");
     setReference("");
     setNarration("");
+    setDialogOpen(true);
+  };
+
+  const openEditDialog = (v: Voucher) => {
+    setEditingVoucherId(v.id);
+    setVoucherNumber(v.voucher_number);
+    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+    setPayeeId(v.party_entity_id || "");
+    setSelectedPurchaseId("none");
+    setAmount(String(v.total_amount ?? v.paid_amount ?? ""));
+    setPaymentMethod((v.payment_method as "bank" | "cash" | "upi") || "bank");
+    setReference(v.reference || "");
+    setNarration(v.narration || "");
     setDialogOpen(true);
   };
 
@@ -123,10 +133,9 @@ export function PaymentVoucher() {
 
     setSaving(true);
     try {
-      // 1. Post Payment Accounting Voucher
-      await insertVoucher({
+      const payload = {
         business_entity_id: selectedEntityId,
-        voucher_type: "payment",
+        voucher_type: "payment" as const,
         voucher_number: voucherNumber,
         voucher_date: voucherDate + "T12:00:00Z",
         party_entity_id: payeeId,
@@ -135,13 +144,13 @@ export function PaymentVoucher() {
         total_amount: payAmount,
         paid_amount: payAmount,
         balance_due: 0,
-        payment_status: "paid",
+        payment_status: "paid" as const,
         payment_method: paymentMethod,
-        bank_account_id: paymentMethod === "cash" ? null : selectedBankId || null,
+        bank_account_id: null,
         reference: reference || null,
         narration: narration || `Disbursement to supplier/payee (${paymentMethod.toUpperCase()})`,
         source_transaction_id: null,
-        status: "posted",
+        status: "posted" as const,
         lines: [
           {
             line_no: 1,
@@ -159,10 +168,17 @@ export function PaymentVoucher() {
             credit_account_id: paymentMethod === "cash" ? "acc_cash" : "acc_bank",
           },
         ],
-      });
+      };
+
+      if (editingVoucherId) {
+        await updateVoucher(editingVoucherId, payload);
+      } else {
+        await insertVoucher(payload);
+      }
 
       triggerRefresh();
       setDialogOpen(false);
+      setEditingVoucherId(null);
     } catch (err: any) {
       alert("Error posting payment voucher: " + (err.message || err));
     } finally {
@@ -324,6 +340,15 @@ export function PaymentVoucher() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => openEditDialog(v)}
+                          className="h-7 w-7 text-blue-400 hover:text-blue-300 cursor-pointer"
+                          title="Edit Payment Voucher"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
                         {v.status === "posted" && (
                           <Button
                             variant="ghost"
@@ -358,7 +383,9 @@ export function PaymentVoucher() {
         <DialogContent className="sm:max-w-[500px]">
           <form onSubmit={handleSavePayment}>
             <DialogHeader>
-              <DialogTitle>Record Payment / Disbursement Voucher</DialogTitle>
+              <DialogTitle>
+                {editingVoucherId ? "Edit Payment / Disbursement Voucher" : "Record Payment / Disbursement Voucher"}
+              </DialogTitle>
             </DialogHeader>
 
             <div className="space-y-4 py-3 text-xs">
@@ -448,24 +475,6 @@ export function PaymentVoucher() {
                   </Select>
                 </div>
               </div>
-
-              {paymentMethod !== "cash" && bankAccounts.length > 0 && (
-                <div className="space-y-1">
-                  <Label className="text-xs">Disbursing Bank Account</Label>
-                  <Select value={selectedBankId} onValueChange={setSelectedBankId}>
-                    <SelectTrigger className="h-8 text-xs">
-                      <SelectValue placeholder="Select Bank" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {bankAccounts.map((b) => (
-                        <SelectItem key={b.id} value={b.id}>
-                          {b.bank_name} ({b.account_no})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
 
               <div className="space-y-1">
                 <Label className="text-xs">Bank / UTR Reference</Label>

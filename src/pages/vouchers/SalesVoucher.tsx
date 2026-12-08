@@ -17,16 +17,16 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, Layers, CheckCircle2,
+  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, Layers, CheckCircle2, Pencil,
 } from "lucide-react";
 import type { Voucher, VoucherLine, Product, ProductVariant, BankAccount, BusinessEntity, VoucherTaxSplit, UnitOfMeasurement } from "@/lib/db/erp";
 import {
   getSqftPerSheet, sqftToSqm, SQFT_TO_SQM,
   formatVoucherReference, numberToIndianWords,
-  GST_STATES, getStateFromGstin,
+  GST_STATES, getStateFromGstin, parseVoucherReference,
 } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
   getBankAccounts, getVoucherWithLines, getBusinessEntities,
 } from "@/lib/db/accounting";
 import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
@@ -132,6 +132,7 @@ export function SalesVoucher() {
 
   // Dialog state
   const [open, setOpen] = useState(false);
+  const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Form reference data
@@ -207,6 +208,7 @@ export function SalesVoucher() {
 
   // ---- Open dialog ----
   const openDialog = async () => {
+    setEditingVoucherId(null);
     setOpen(true);
     const targetBizId = selectedBusinessEntityId ?? "";
     setBizEntityId(targetBizId);
@@ -468,9 +470,9 @@ export function SalesVoucher() {
         taxSplit,
       });
 
-      const savedId = await insertVoucher({
+      const voucherPayload = {
         business_entity_id: bizEntityId,
-        voucher_type: "sales",
+        voucher_type: "sales" as const,
         voucher_number: voucherNumber,
         voucher_date: voucherDate,
         party_entity_id: customerId,
@@ -485,11 +487,16 @@ export function SalesVoucher() {
         reference: refString,
         narration: narration || null,
         source_transaction_id: null,
-        status: "posted",
+        status: "posted" as const,
         lines: voucherLines,
-      });
+      };
+
+      const savedId = editingVoucherId
+        ? await updateVoucher(editingVoucherId, voucherPayload)
+        : await insertVoucher(voucherPayload);
 
       setOpen(false);
+      setEditingVoucherId(null);
       triggerRefresh();
       if (andPrint && savedId) {
         handleOpenPrint(savedId);
@@ -498,6 +505,76 @@ export function SalesVoucher() {
       alert("Error saving voucher: " + (err?.message || String(err)));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleOpenEdit = async (voucherId: string) => {
+    try {
+      const full = await getVoucherWithLines(voucherId);
+      if (!full) {
+        alert("Could not load sales voucher details.");
+        return;
+      }
+      setEditingVoucherId(full.id);
+      setBizEntityId(full.business_entity_id);
+      setCustomerId(full.party_entity_id || "");
+      setVoucherNumber(full.voucher_number);
+      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+      setPaymentMethod(full.payment_method || "cash");
+      setSelectedBankAccountId(full.bank_account_id || "");
+      setNarration(full.narration || "");
+      setPaidAmount(Number(full.paid_amount) || 0);
+
+      const meta = parseVoucherReference(full.reference);
+      setCustomReference(meta.customRef || "");
+      setAutoRoundOff(meta.roundOff != null);
+      if (meta.transport) {
+        setShowTransport(true);
+        setVehicleNumber(meta.transport.vehicleNumber || "");
+        setDestination(meta.transport.destination || "");
+        setDispatchedThrough(meta.transport.dispatchedThrough || "Road");
+        setEwayBillNo(meta.transport.ewayBillNo || "");
+        setLrNumber(meta.transport.lrNumber || "");
+        setBuyerOrderNo(meta.transport.buyerOrderNo || "");
+        setBuyerOrderDate(meta.transport.buyerOrderDate || "");
+      } else {
+        setShowTransport(false);
+      }
+      if (meta.shipping && meta.shipping.sameAsBuyer === false) {
+        setShowShipping(true);
+        setShippingSameAsBuyer(false);
+        setConsigneeName(meta.shipping.consigneeName || "");
+        setShippingAddress(meta.shipping.address || "");
+        setShippingGstin(meta.shipping.gstin || "");
+        setShippingState(meta.shipping.state || "");
+        setShippingStateCode(meta.shipping.stateCode || "");
+      } else {
+        setShowShipping(false);
+        setShippingSameAsBuyer(true);
+      }
+
+      const loadedLines: FormLine[] = (full.lines || []).map((l, idx) => {
+        const qtySqft = Number(l.quantity_sqft) || 0;
+        const unit = (l.unit || "sqft") as RateUnit;
+        return {
+          id: l.id || `line_${Date.now()}_${idx}`,
+          product_id: l.product_id || "",
+          variant_id: l.variant_id || "",
+          description: l.description || "",
+          quantity: Number(l.quantity) || 1,
+          rate_unit: unit,
+          quantity_sqft: qtySqft,
+          quantity_sqm: sqftToSqm(qtySqft),
+          rate: Number(l.rate) || 0,
+          tax_percent: Number(l.tax_percent) || 0,
+          tax_amount: Number(l.tax_amount) || 0,
+          line_total: Number(l.line_total) || 0,
+        };
+      });
+      setLines(loadedLines.length > 0 ? loadedLines : [emptyLine()]);
+      setOpen(true);
+    } catch (err: any) {
+      alert("Failed to load voucher for editing: " + (err?.message || String(err)));
     }
   };
 
@@ -764,6 +841,15 @@ export function SalesVoucher() {
                           <Button
                             variant="ghost"
                             size="sm"
+                            className="h-7 px-2 text-blue-400 hover:text-blue-300"
+                            title="Edit Sales Voucher"
+                            onClick={() => handleOpenEdit(v.id)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             className="h-7 px-2 text-primary hover:text-primary/80"
                             title="Print / View Tax Invoice"
                             onClick={() => handleOpenPrint(v.id)}
@@ -803,7 +889,7 @@ export function SalesVoucher() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>New Sales Voucher</DialogTitle>
+            <DialogTitle>{editingVoucherId ? "Edit Sales Voucher" : "New Sales Voucher"}</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">

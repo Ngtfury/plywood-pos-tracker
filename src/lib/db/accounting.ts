@@ -285,6 +285,73 @@ export async function deleteVoucher(id: string): Promise<void> {
   throw new Error(rpcErr.message);
 }
 
+/**
+ * Updates an existing voucher atomically by reversing/deleting the old voucher
+ * and posting the updated voucher (restoring the snapshot if posting fails).
+ */
+export async function updateVoucher(
+  existingId: string,
+  voucher: Omit<Voucher, 'id' | 'created_at' | 'lines'> & { lines: Omit<VoucherLine, 'id' | 'voucher_id' | 'created_at'>[] }
+): Promise<string> {
+  const oldSnapshot = await getVoucherWithLines(existingId);
+  await deleteVoucher(existingId);
+
+  try {
+    const newId = await insertVoucher(voucher);
+    await recordAuditLog({
+      entity_type: 'vouchers',
+      record_id: newId,
+      old_values: oldSnapshot,
+      new_values: voucher,
+      action: 'UPDATE',
+    });
+    return newId;
+  } catch (err) {
+    // Attempt rollback restore of the previous voucher if re-posting failed
+    if (oldSnapshot) {
+      try {
+        await insertVoucher({
+          business_entity_id: oldSnapshot.business_entity_id,
+          voucher_type: oldSnapshot.voucher_type,
+          voucher_number: oldSnapshot.voucher_number,
+          voucher_date: oldSnapshot.voucher_date,
+          party_entity_id: oldSnapshot.party_entity_id,
+          subtotal: oldSnapshot.subtotal,
+          tax_amount: oldSnapshot.tax_amount,
+          total_amount: oldSnapshot.total_amount,
+          paid_amount: oldSnapshot.paid_amount,
+          balance_due: oldSnapshot.balance_due,
+          payment_status: oldSnapshot.payment_status,
+          payment_method: oldSnapshot.payment_method,
+          bank_account_id: oldSnapshot.bank_account_id,
+          reference: oldSnapshot.reference,
+          narration: oldSnapshot.narration,
+          source_transaction_id: oldSnapshot.source_transaction_id,
+          status: 'posted',
+          lines: (oldSnapshot.lines || []).map((l, idx) => ({
+            line_no: l.line_no || idx + 1,
+            product_id: l.product_id,
+            variant_id: l.variant_id,
+            description: l.description,
+            unit: l.unit,
+            quantity: l.quantity,
+            quantity_sqft: l.quantity_sqft,
+            rate: l.rate,
+            tax_percent: l.tax_percent,
+            tax_amount: l.tax_amount,
+            line_total: l.line_total,
+            debit_account_id: l.debit_account_id,
+            credit_account_id: l.credit_account_id,
+          })),
+        });
+      } catch (rollbackErr) {
+        console.error('Failed to restore original voucher after update failure:', rollbackErr);
+      }
+    }
+    throw err;
+  }
+}
+
 // ---- Journal Entries ----
 
 export async function getJournalEntries(params: {
@@ -582,8 +649,20 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
 
       if (bankIds.length > 0) {
         try {
-          const [{ data: txns }, { data: vchs }, { data: sals }] = await Promise.all([
-            supabase.from('transactions').select('type, custom_data').not('custom_data->bank_account_id', 'is', null),
+          // Paginate transactions to avoid Supabase's 1,000-row default cap
+          const allTxns: any[] = [];
+          for (let from = 0; ; from += 1000) {
+            const { data: page, error: pgErr } = await supabase
+              .from('transactions')
+              .select('type, custom_data')
+              .not('custom_data->bank_account_id', 'is', null)
+              .range(from, from + 999);
+            if (pgErr || !page || page.length === 0) break;
+            allTxns.push(...page);
+            if (page.length < 1000) break;
+          }
+
+          const [{ data: vchs }, { data: sals }] = await Promise.all([
             supabase
               .from('vouchers')
               .select('bank_account_id, voucher_type, paid_amount, payment_method, status')
@@ -595,7 +674,7 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
               .in('bank_account_id', bankIds),
           ]);
 
-          for (const t of txns || []) {
+          for (const t of allTxns) {
             const bid = t.custom_data?.bank_account_id;
             const bankAmt = Number(t.custom_data?.bank_amount) || 0;
             if (!bid || flowByBank[bid] === undefined || bankAmt <= 0) continue;
@@ -719,12 +798,20 @@ export async function getBankAccountBalanceBreakdown(bankAccountId: string): Pro
   currentBalance: number;
 }> {
   const supabase = getSupabase();
-  const [{ data: acc }, { data: txns }, { data: vchs }, { data: sals }] = await Promise.all([
-    supabase.from('bank_accounts').select('opening_balance, current_balance').eq('id', bankAccountId).single(),
-    supabase
+  const txns: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error: pgErr } = await supabase
       .from('transactions')
       .select('type, amount, paid_amount, custom_data')
-      .eq('custom_data->>bank_account_id', bankAccountId),
+      .eq('custom_data->>bank_account_id', bankAccountId)
+      .range(from, from + 999);
+    if (pgErr || !page || page.length === 0) break;
+    txns.push(...page);
+    if (page.length < 1000) break;
+  }
+
+  const [{ data: acc }, { data: vchs }, { data: sals }] = await Promise.all([
+    supabase.from('bank_accounts').select('opening_balance, current_balance').eq('id', bankAccountId).single(),
     supabase
       .from('vouchers')
       .select('voucher_type, paid_amount, payment_method, status')

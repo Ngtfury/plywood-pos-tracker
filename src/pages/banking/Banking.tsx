@@ -29,6 +29,7 @@ import {
   ShieldAlert,
   Plus,
   Wallet,
+  ArrowUpDown,
 } from "lucide-react";
 import type { BankAccount, BankStatementTransaction, BusinessEntity } from "@/lib/db/erp";
 import {
@@ -111,6 +112,8 @@ export function Banking() {
   const [csvDefaultContactId, setCsvDefaultContactId] = useState<string>("none");
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ current: 0, total: 0 });
+  const [syncBalanceToCsv, setSyncBalanceToCsv] = useState(false);
+  const [sortOrder, setSortOrder] = useState<"oldest" | "newest">("oldest");
 
   // Manual Statement Modal (with full linking)
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -219,15 +222,28 @@ export function Banking() {
     [bankAccounts, selectedBankId]
   );
 
+  const orderedStatements = useMemo(() => {
+    const copy = [...statements];
+    copy.sort((a, b) => {
+      const da = a.txn_date || "";
+      const db = b.txn_date || "";
+      if (da !== db) {
+        return sortOrder === "oldest" ? da.localeCompare(db) : db.localeCompare(da);
+      }
+      return sortOrder === "oldest" ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id);
+    });
+    return copy;
+  }, [statements, sortOrder]);
+
   // Categorized Statement Buckets
   const underReviewStatements = useMemo(
-    () => statements.filter((s) => s.review_status === "under_review"),
-    [statements]
+    () => orderedStatements.filter((s) => s.review_status === "under_review"),
+    [orderedStatements]
   );
 
   const reconciledStatements = useMemo(
-    () => statements.filter((s) => s.review_status === "auto_added" || s.review_status === "merged"),
-    [statements]
+    () => orderedStatements.filter((s) => s.review_status === "auto_added" || s.review_status === "merged"),
+    [orderedStatements]
   );
 
   const depositCategories = useMemo(
@@ -402,15 +418,18 @@ export function Banking() {
       setCsvDefaultWithdrawalCatId("auto");
       setCsvDefaultContactId("none");
 
-      setParsedRows(
-        parsed.rows.map((r) => ({
-          ...r,
-          categoryId: null,
-          entityId: null,
-          businessEntityId: defaultBiz !== "none" ? defaultBiz : null,
-          notes: null,
-          skip: false,
-        }))
+      const enriched = parsed.rows.map((r) => ({
+        ...r,
+        categoryId: null,
+        entityId: null,
+        businessEntityId: defaultBiz !== "none" ? defaultBiz : null,
+        notes: null,
+        skip: false,
+      }));
+      setParsedRows(enriched);
+      const hasBal = enriched.some((r) => r.balance != null);
+      setSyncBalanceToCsv(
+        Boolean(hasBal && Number(activeAccount?.opening_balance || 0) === 0 && statements.length === 0)
       );
       setCsvPreviewOpen(true);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -449,6 +468,22 @@ export function Banking() {
         rows: parsedRows,
         importBatch: batchId,
       });
+
+      const activeWithBal = activeRows.filter((r) => r.balance != null);
+      if (syncBalanceToCsv && activeWithBal.length > 0) {
+        const firstDate = activeWithBal[0].date;
+        const lastDate = activeWithBal[activeWithBal.length - 1].date;
+        const isReverseCsv = firstDate > lastDate;
+        let closingRow = activeWithBal[activeWithBal.length - 1];
+        for (const r of activeWithBal) {
+          if (isReverseCsv ? r.date > closingRow.date : r.date >= closingRow.date) {
+            closingRow = r;
+          }
+        }
+        if (closingRow.balance != null) {
+          await setBankAccountDesiredCurrentBalance(selectedBankId, closingRow.balance);
+        }
+      }
 
       setIsImporting(false);
       setCsvPreviewOpen(false);
@@ -997,9 +1032,22 @@ export function Banking() {
             onClick={() => setActiveTab("ALL")}
             className="h-8 text-xs font-medium rounded-lg"
           >
-            All Statement Rows ({statements.length})
+            All Statement Rows ({orderedStatements.length})
           </Button>
         </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setSortOrder((prev) => (prev === "oldest" ? "newest" : "oldest"))}
+            className="h-8 text-xs cursor-pointer gap-1.5"
+            title="Toggle chronological order of statement rows"
+          >
+            <ArrowUpDown className="h-3.5 w-3.5" />
+            {sortOrder === "oldest" ? "Order: Oldest → Newest" : "Order: Newest → Oldest"}
+          </Button>
 
         {selectedStmtIds.size > 0 && (
           <Button
@@ -1013,6 +1061,7 @@ export function Banking() {
             {deletingStmts ? "Deleting..." : `Delete Selected (${selectedStmtIds.size})`}
           </Button>
         )}
+        </div>
       </div>
 
       {/* ======================================================== */}
@@ -1390,9 +1439,9 @@ export function Banking() {
                   <TableHead className="w-10">
                     <input
                       type="checkbox"
-                      checked={statements.length > 0 && statements.every((s) => selectedStmtIds.has(s.id))}
+                      checked={orderedStatements.length > 0 && orderedStatements.every((s) => selectedStmtIds.has(s.id))}
                       onChange={(e) => {
-                        if (e.target.checked) setSelectedStmtIds(new Set(statements.map((s) => s.id)));
+                        if (e.target.checked) setSelectedStmtIds(new Set(orderedStatements.map((s) => s.id)));
                         else setSelectedStmtIds(new Set());
                       }}
                     />
@@ -1409,14 +1458,14 @@ export function Banking() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {statements.length === 0 ? (
+                {orderedStatements.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={10} className="text-center py-10 text-muted-foreground text-sm">
                       No statement rows found for this bank account.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  statements.map((stmt) => {
+                  orderedStatements.map((stmt) => {
                     const linked = stmt.matched_transaction;
                     return (
                       <TableRow key={stmt.id} className="hover:bg-muted/40">
@@ -1690,6 +1739,39 @@ export function Banking() {
                 </TableBody>
               </Table>
             </div>
+
+            {(() => {
+              const activeWithBal = parsedRows.filter((r) => !r.skip && r.balance != null);
+              if (activeWithBal.length === 0) return null;
+              const firstDate = activeWithBal[0].date;
+              const lastDate = activeWithBal[activeWithBal.length - 1].date;
+              const isReverseCsv = firstDate > lastDate;
+              let closingRow = activeWithBal[activeWithBal.length - 1];
+              for (const r of activeWithBal) {
+                if (isReverseCsv ? r.date > closingRow.date : r.date >= closingRow.date) {
+                  closingRow = r;
+                }
+              }
+              return (
+                <label className="flex items-center justify-between gap-3 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-xs cursor-pointer">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={syncBalanceToCsv}
+                      onChange={(e) => setSyncBalanceToCsv(e.target.checked)}
+                      className="rounded border-emerald-500/50"
+                    />
+                    <span>
+                      Sync bank account balance to statement closing balance after import
+                      <span className="text-muted-foreground ml-1">(auto-adjusts opening balance baseline)</span>
+                    </span>
+                  </div>
+                  <span className="font-mono font-bold text-emerald-400">
+                    ₹{Number(closingRow.balance || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </span>
+                </label>
+              );
+            })()}
 
             {isImporting && (
               <div className="p-3 rounded-lg border bg-background space-y-2">

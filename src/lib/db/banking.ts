@@ -47,7 +47,8 @@ export async function getBankStatementTransactions(params: {
       *,
       bank_accounts(bank_name, account_no)
     `)
-    .order('txn_date', { ascending: false });
+    .order('txn_date', { ascending: false })
+    .order('id', { ascending: true });
 
   if (params.bankAccountId) q = q.eq('bank_account_id', params.bankAccountId);
   if (params.isMatched !== undefined) q = q.eq('is_matched', params.isMatched);
@@ -651,7 +652,8 @@ export async function importBankStatementBatch(params: {
       return Math.abs(tAmt - cashAmount) < 0.01;
     });
 
-    const stmtId = `bst_${batchTimestamp}_${i}_${Math.floor(Math.random() * 1000)}`;
+    const seq = String(i).padStart(5, '0');
+    const stmtId = `bst_${batchTimestamp}_${seq}_${Math.floor(Math.random() * 1000)}`;
     const ref = row.chequeNo || null;
     const bal = row.balance != null ? row.balance : null;
     const rowCategory =
@@ -686,7 +688,7 @@ export async function importBankStatementBatch(params: {
       });
     } else {
       autoAddedCount++;
-      const newTxnId = `txn_bank_${batchTimestamp}_${i}_${Math.floor(Math.random() * 1000)}`;
+      const newTxnId = `txn_bank_${batchTimestamp}_${seq}_${Math.floor(Math.random() * 1000)}`;
 
       txnsToInsert.push({
         id: newTxnId,

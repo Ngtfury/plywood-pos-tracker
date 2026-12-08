@@ -17,11 +17,11 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  DollarSign, PlusCircle, Ban, Trash2
+  DollarSign, PlusCircle, Ban, Trash2, Pencil
 } from "lucide-react";
 import type { Voucher } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
 } from "@/lib/db/accounting";
 import { getCategories, Category } from "@/lib/db/queries";
 
@@ -36,6 +36,7 @@ export function ExpenseVoucher() {
 
   // Dialog State
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
@@ -75,12 +76,25 @@ export function ExpenseVoucher() {
     } catch {
       setVoucherNumber(`EXP-${new Date().getFullYear()}-0001`);
     }
+    setEditingVoucherId(null);
     setVoucherDate(new Date().toISOString().split("T")[0]);
     setCategoryId(categories[0]?.id || "");
     setAmount("");
     setPaymentMethod("cash");
     setReference("");
     setNarration("");
+    setDialogOpen(true);
+  };
+
+  const openEditDialog = (v: Voucher) => {
+    setEditingVoucherId(v.id);
+    setVoucherNumber(v.voucher_number);
+    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+    setCategoryId(categories[0]?.id || "");
+    setAmount(String(v.total_amount ?? v.paid_amount ?? ""));
+    setPaymentMethod(v.payment_method || "cash");
+    setReference(v.reference || "");
+    setNarration(v.narration || "");
     setDialogOpen(true);
   };
 
@@ -107,9 +121,9 @@ export function ExpenseVoucher() {
       else if (categoryId.includes("labour")) debitAcc = "acc_labour";
       else if (categoryId.includes("utilities")) debitAcc = "acc_utilities";
 
-      await insertVoucher({
+      const payload = {
         business_entity_id: selectedEntityId,
-        voucher_type: "expense",
+        voucher_type: "expense" as const,
         voucher_number: voucherNumber,
         voucher_date: voucherDate + "T12:00:00Z",
         party_entity_id: null,
@@ -118,13 +132,13 @@ export function ExpenseVoucher() {
         total_amount: expAmount,
         paid_amount: expAmount,
         balance_due: 0,
-        payment_status: "paid",
+        payment_status: "paid" as const,
         payment_method: paymentMethod,
         bank_account_id: null,
         reference: reference || null,
         narration: narration.trim(),
         source_transaction_id: null,
-        status: "posted",
+        status: "posted" as const,
         lines: [
           {
             line_no: 1,
@@ -142,10 +156,17 @@ export function ExpenseVoucher() {
             credit_account_id: paymentMethod === "cash" ? "acc_cash" : "acc_bank",
           },
         ],
-      });
+      };
+
+      if (editingVoucherId) {
+        await updateVoucher(editingVoucherId, payload);
+      } else {
+        await insertVoucher(payload);
+      }
 
       triggerRefresh();
       setDialogOpen(false);
+      setEditingVoucherId(null);
     } catch (err: any) {
       alert("Error saving expense voucher: " + (err.message || err));
     } finally {
@@ -299,6 +320,15 @@ export function ExpenseVoucher() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => openEditDialog(v)}
+                          className="h-7 w-7 text-blue-400 hover:text-blue-300 cursor-pointer"
+                          title="Edit Expense Voucher"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
                         {v.status === "posted" && (
                           <Button
                             variant="ghost"
@@ -333,7 +363,9 @@ export function ExpenseVoucher() {
         <DialogContent className="sm:max-w-[480px]">
           <form onSubmit={handleSaveExpense}>
             <DialogHeader>
-              <DialogTitle>Record Operating Expense Voucher</DialogTitle>
+              <DialogTitle>
+                {editingVoucherId ? "Edit Operating Expense Voucher" : "Record Operating Expense Voucher"}
+              </DialogTitle>
             </DialogHeader>
 
             <div className="space-y-4 py-3 text-xs">

@@ -17,12 +17,12 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  PlusCircle, Trash2, ShoppingCart, Clock, XCircle,
+  PlusCircle, Trash2, ShoppingCart, Clock, XCircle, Pencil,
 } from "lucide-react";
-import type { Voucher, Product, ProductVariant, UnitOfMeasurement, BankAccount } from "@/lib/db/erp";
+import type { Voucher, Product, ProductVariant, UnitOfMeasurement } from "@/lib/db/erp";
 import { getSqftPerSheet } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, getBankAccounts,
+  getVouchers, getVoucherWithLines, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
 } from "@/lib/db/accounting";
 import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
 import { getEntities, Entity } from "@/lib/db/queries";
@@ -67,17 +67,16 @@ export function PurchaseVoucher() {
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [suppliers, setSuppliers] = useState<Entity[]>([]);
   const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
-  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Dialog State
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [supplierId, setSupplierId] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("credit");
-  const [selectedBankId, setSelectedBankId] = useState("");
   const [paidNow, setPaidNow] = useState("0");
   const [narration, setNarration] = useState("");
   const [reference, setReference] = useState("");
@@ -94,16 +93,13 @@ export function PurchaseVoucher() {
       getProductVariants(),
       getEntities(),
       getUnitsOfMeasurement(),
-      getBankAccounts(selectedEntityId || undefined),
     ])
-      .then(([vList, pList, varList, eList, uList, bList]) => {
+      .then(([vList, pList, varList, eList, uList]) => {
         setVouchers(vList);
         setProducts(pList);
         setVariants(varList);
         setSuppliers(eList.filter((e) => !e.type.toLowerCase().includes("customer")));
         setUnits(uList.filter((u) => u.is_active !== false));
-        setBankAccounts(bList.filter((b) => b.is_active !== false));
-        if (bList.length > 0 && !selectedBankId) setSelectedBankId(bList[0].id);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -116,6 +112,7 @@ export function PurchaseVoucher() {
       alert("Please select a specific Operating Business Entity at the top header.");
       return;
     }
+    setEditingVoucherId(null);
     try {
       const nextNum = await getNextVoucherNumber("PUR");
       setVoucherNumber(nextNum);
@@ -130,6 +127,41 @@ export function PurchaseVoucher() {
     setReference("");
     setLines([emptyLine()]);
     setDialogOpen(true);
+  };
+
+  const openEditVoucher = async (v: Voucher) => {
+    try {
+      const full = await getVoucherWithLines(v.id);
+      if (!full) {
+        alert("Could not load purchase voucher details.");
+        return;
+      }
+      setEditingVoucherId(full.id);
+      setVoucherNumber(full.voucher_number);
+      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+      setSupplierId(full.party_entity_id || "");
+      setPaymentMethod(full.payment_method || "credit");
+      setPaidNow(String(full.paid_amount ?? 0));
+      setNarration(full.narration || "");
+      setReference(full.reference || "");
+      const loadedLines: FormLine[] = (full.lines || []).map((l, idx) => ({
+        id: l.id || `line_${Date.now()}_${idx}`,
+        product_id: l.product_id || "",
+        variant_id: l.variant_id || "",
+        description: l.description || "",
+        unit: l.unit || "sheets",
+        quantity: Number(l.quantity) || 1,
+        quantity_sqft: Number(l.quantity_sqft) || 0,
+        rate: Number(l.rate) || 0,
+        tax_percent: Number(l.tax_percent) || 0,
+        tax_amount: Number(l.tax_amount) || 0,
+        line_total: Number(l.line_total) || 0,
+      }));
+      setLines(loadedLines.length > 0 ? loadedLines : [emptyLine()]);
+      setDialogOpen(true);
+    } catch (err: any) {
+      alert("Failed to load voucher for editing: " + (err.message || err));
+    }
   };
 
   const updateLine = (id: string, updates: Partial<FormLine>) => {
@@ -193,10 +225,9 @@ export function PurchaseVoucher() {
 
     setSaving(true);
     try {
-      // 1. Insert Voucher
-      await insertVoucher({
+      const payload = {
         business_entity_id: selectedEntityId,
-        voucher_type: "purchase",
+        voucher_type: "purchase" as const,
         voucher_number: voucherNumber,
         voucher_date: voucherDate + "T12:00:00Z",
         party_entity_id: supplierId,
@@ -207,11 +238,11 @@ export function PurchaseVoucher() {
         balance_due: balanceDue,
         payment_status: paymentStatus,
         payment_method: paymentMethod,
-        bank_account_id: ["bank", "upi", "cheque"].includes(paymentMethod) ? (selectedBankId || null) : null,
+        bank_account_id: null,
         reference: reference || null,
         narration: narration || null,
         source_transaction_id: null,
-        status: "posted",
+        status: "posted" as const,
         lines: lines.map((l, i) => ({
           line_no: i + 1,
           product_id: l.product_id,
@@ -227,10 +258,17 @@ export function PurchaseVoucher() {
           debit_account_id: "acc_purchase",
           credit_account_id: "acc_payable",
         })),
-      });
+      };
+
+      if (editingVoucherId) {
+        await updateVoucher(editingVoucherId, payload);
+      } else {
+        await insertVoucher(payload);
+      }
 
       triggerRefresh();
       setDialogOpen(false);
+      setEditingVoucherId(null);
     } catch (err: any) {
       alert("Failed to save purchase voucher: " + (err.message || err));
     } finally {
@@ -401,6 +439,15 @@ export function PurchaseVoucher() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => openEditVoucher(v)}
+                          className="h-7 w-7 text-blue-400 hover:text-blue-300 cursor-pointer"
+                          title="Edit Purchase Voucher"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
                         {v.status === "posted" && (
                           <Button
                             variant="ghost"
@@ -434,7 +481,9 @@ export function PurchaseVoucher() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-[850px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>New Purchase Voucher / Supplier Invoice</DialogTitle>
+            <DialogTitle>
+              {editingVoucherId ? "Edit Purchase Voucher / Supplier Invoice" : "New Purchase Voucher / Supplier Invoice"}
+            </DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4 py-2 text-xs">
@@ -635,24 +684,6 @@ export function PurchaseVoucher() {
                     </SelectContent>
                   </Select>
                 </div>
-
-                {["bank", "upi", "cheque"].includes(paymentMethod) && (
-                  <div className="space-y-1">
-                    <Label className="text-xs">Paying Bank Account</Label>
-                    <Select value={selectedBankId} onValueChange={setSelectedBankId}>
-                      <SelectTrigger className="h-8 text-xs">
-                        <SelectValue placeholder="Select Bank Account" />
-                      </SelectTrigger>
-                      <SelectContent searchable searchPlaceholder="Search banks...">
-                        {bankAccounts.map((b) => (
-                          <SelectItem key={b.id} value={b.id}>
-                            {b.bank_name} ({b.account_no}) — ₹{Number(b.current_balance || 0).toLocaleString()}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
 
                 <div className="space-y-1">
                   <Label className="text-xs">Amount Paid Upfront (₹)</Label>
