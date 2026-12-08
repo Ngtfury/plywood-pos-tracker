@@ -286,6 +286,48 @@ export async function deleteVoucher(id: string): Promise<void> {
 }
 
 /**
+ * Applies a receipt/payment settlement against an open sales/purchase voucher,
+ * updating its paid_amount, balance_due, and payment_status.
+ */
+export async function applyVoucherSettlement(
+  targetVoucherId: string,
+  settlementAmount: number
+): Promise<void> {
+  if (!targetVoucherId || targetVoucherId === 'none' || settlementAmount <= 0) return;
+  const supabase = getSupabase();
+  const { data: target, error: fetchErr } = await supabase
+    .from('vouchers')
+    .select('id, total_amount, paid_amount, balance_due')
+    .eq('id', targetVoucherId)
+    .single();
+
+  if (fetchErr || !target) {
+    console.warn('Could not load target voucher for settlement:', fetchErr?.message);
+    return;
+  }
+
+  const total = Number(target.total_amount) || 0;
+  const currentPaid = Number(target.paid_amount) || 0;
+  const newPaid = Math.min(total, Math.round((currentPaid + settlementAmount) * 100) / 100);
+  const newDue = Math.max(0, Math.round((total - newPaid) * 100) / 100);
+  const newStatus = newDue <= 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+
+  const { error: updErr } = await supabase
+    .from('vouchers')
+    .update({
+      paid_amount: newPaid,
+      balance_due: newDue,
+      payment_status: newStatus,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', targetVoucherId);
+
+  if (updErr) {
+    console.warn('Failed to update settled voucher balance:', updErr.message);
+  }
+}
+
+/**
  * Updates an existing voucher atomically by reversing/deleting the old voucher
  * and posting the updated voucher (restoring the snapshot if posting fails).
  */

@@ -98,7 +98,12 @@ export function PurchaseVoucher() {
         setVouchers(vList);
         setProducts(pList);
         setVariants(varList);
-        setSuppliers(eList.filter((e) => !e.type.toLowerCase().includes("customer")));
+        setSuppliers(
+          eList.filter((e) => {
+            const t = e.type.toLowerCase();
+            return !t.includes("customer") || t.includes("supplier") || t.includes("vendor") || t.includes("both");
+          })
+        );
         setUnits(uList.filter((u) => u.is_active !== false));
       })
       .catch(console.error)
@@ -515,7 +520,7 @@ export function PurchaseVoucher() {
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Select Supplier" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent searchable searchPlaceholder="Search suppliers...">
                     {suppliers.map((s) => (
                       <SelectItem key={s.id} value={s.id}>
                         {s.name} ({s.type})
@@ -564,7 +569,7 @@ export function PurchaseVoucher() {
                           <SelectTrigger className="h-8 text-xs">
                             <SelectValue placeholder="Select Item" />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent searchable searchPlaceholder="Search suppliers...">
                             {products.map((p) => (
                               <SelectItem key={p.id} value={p.id}>
                                 {p.name} ({p.category})
@@ -584,7 +589,7 @@ export function PurchaseVoucher() {
                             <SelectTrigger className="h-8 text-xs">
                               <SelectValue placeholder="Size / mm" />
                             </SelectTrigger>
-                            <SelectContent>
+                            <SelectContent searchable searchPlaceholder="Search suppliers...">
                               {pVariants.map((v) => (
                                 <SelectItem key={v.id} value={v.id}>
                                   {v.size} {v.thickness ? `• ${v.thickness}mm` : ""}
@@ -676,7 +681,7 @@ export function PurchaseVoucher() {
                     <SelectTrigger className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent searchable searchPlaceholder="Search suppliers...">
                       <SelectItem value="credit">Full Credit (Pay Later)</SelectItem>
                       <SelectItem value="cash">Cash in Hand</SelectItem>
                       <SelectItem value="bank">Bank Transfer (NEFT/RTGS)</SelectItem>

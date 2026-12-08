@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import type { Voucher } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, applyVoucherSettlement,
 } from "@/lib/db/accounting";
 import { getEntities, Entity } from "@/lib/db/queries";
 
@@ -58,13 +58,12 @@ export function ReceiptVoucher() {
       getEntities(),
       getVouchers({
         voucherType: "sales",
-        businessEntityId: selectedEntityId || undefined,
       }),
     ])
       .then(([rcpList, entList, salesList]) => {
         setVouchers(rcpList);
-        setCustomers(entList.filter((e) => e.type.toLowerCase().includes("customer") || e.type.toLowerCase().includes("client")));
-        setOpenInvoices(salesList.filter((s) => Number(s.balance_due) > 0));
+        setCustomers(entList.filter((e) => e.type.toLowerCase().includes("customer") || e.type.toLowerCase().includes("client") || e.type.toLowerCase().includes("both")));
+        setOpenInvoices(salesList.filter((s) => s.status === "posted" && Number(s.balance_due) > 0));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -72,9 +71,9 @@ export function ReceiptVoucher() {
 
   useEffect(loadData, [selectedEntityId, refreshTrigger]);
 
-  // When customer changes, filter open invoices for this customer
+  // When customer changes, filter open invoices for this customer (or show all open invoices if none selected)
   const customerInvoices = useMemo(() => {
-    if (!customerId) return [];
+    if (!customerId) return openInvoices;
     return openInvoices.filter((inv) => inv.party_entity_id === customerId);
   }, [openInvoices, customerId]);
 
@@ -116,9 +115,12 @@ export function ReceiptVoucher() {
   const handleInvoiceSelect = (invId: string) => {
     setSelectedInvoiceId(invId);
     if (invId !== "none") {
-      const inv = customerInvoices.find((i) => i.id === invId);
+      const inv = openInvoices.find((i) => i.id === invId);
       if (inv) {
         setAmount(inv.balance_due.toString());
+        if (inv.party_entity_id && !customerId) {
+          setCustomerId(inv.party_entity_id);
+        }
       }
     }
   };
@@ -175,6 +177,9 @@ export function ReceiptVoucher() {
         await updateVoucher(editingVoucherId, payload);
       } else {
         await insertVoucher(payload);
+        if (selectedInvoiceId !== "none") {
+          await applyVoucherSettlement(selectedInvoiceId, recAmount);
+        }
       }
 
       triggerRefresh();
@@ -416,7 +421,7 @@ export function ReceiptVoucher() {
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Select Customer" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent searchable searchPlaceholder="Search customers...">
                     {customers.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
                         {c.name} ({c.type})
@@ -426,24 +431,37 @@ export function ReceiptVoucher() {
                 </Select>
               </div>
 
-              {customerInvoices.length > 0 && (
-                <div className="space-y-1 p-2.5 rounded bg-muted/40 border">
-                  <Label className="text-[11px] font-semibold text-primary">Settle Against Sales Invoice (Optional):</Label>
-                  <Select value={selectedInvoiceId} onValueChange={handleInvoiceSelect}>
-                    <SelectTrigger className="h-8 text-xs bg-background">
-                      <SelectValue placeholder="Select open bill or on-account" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">-- General / On Account (No specific invoice) --</SelectItem>
-                      {customerInvoices.map((inv) => (
-                        <SelectItem key={inv.id} value={inv.id}>
-                          {inv.voucher_number} • Due: ₹{Number(inv.balance_due).toLocaleString()} (Date: {new Date(inv.voucher_date).toLocaleDateString()})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+              <div className="space-y-1 p-2.5 rounded bg-muted/40 border">
+                <Label className="text-[11px] font-semibold text-primary">Settle Against Sales Invoice (Optional):</Label>
+                {customerInvoices.length > 0 ? (
+                  <>
+                    <Select value={selectedInvoiceId} onValueChange={handleInvoiceSelect}>
+                      <SelectTrigger className="h-8 text-xs bg-background">
+                        <SelectValue placeholder="Select open invoice or on-account" />
+                      </SelectTrigger>
+                      <SelectContent searchable searchPlaceholder="Search invoice #...">
+                        <SelectItem value="none">-- General / On Account (No specific invoice) --</SelectItem>
+                        {customerInvoices.map((inv) => (
+                          <SelectItem key={inv.id} value={inv.id}>
+                            {inv.voucher_number} {inv.party_entity_name ? `• ${inv.party_entity_name}` : ""} • Due: ₹{Number(inv.balance_due).toLocaleString()} ({new Date(inv.voucher_date).toLocaleDateString()})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[10px] text-muted-foreground">
+                      {customerId
+                        ? "Selecting an invoice auto-fills the due amount and updates its remaining balance."
+                        : "Pick an open invoice directly to auto-select its customer and due amount."}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {customerId
+                      ? "No pending sales invoices for this customer (receipt will be recorded on-account)."
+                      : "No pending sales invoices found."}
+                  </p>
+                )}
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">

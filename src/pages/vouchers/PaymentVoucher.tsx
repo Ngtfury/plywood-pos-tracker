@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import type { Voucher } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, applyVoucherSettlement
 } from "@/lib/db/accounting";
 import { getEntities, Entity } from "@/lib/db/queries";
 
@@ -58,13 +58,12 @@ export function PaymentVoucher() {
       getEntities(),
       getVouchers({
         voucherType: "purchase",
-        businessEntityId: selectedEntityId || undefined,
       }),
     ])
       .then(([payList, entList, purList]) => {
         setVouchers(payList);
         setParties(entList);
-        setOpenPurchases(purList.filter((p) => Number(p.balance_due) > 0));
+        setOpenPurchases(purList.filter((p) => p.status === "posted" && Number(p.balance_due) > 0));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -73,7 +72,7 @@ export function PaymentVoucher() {
   useEffect(loadData, [selectedEntityId, refreshTrigger]);
 
   const supplierPurchases = useMemo(() => {
-    if (!payeeId) return [];
+    if (!payeeId) return openPurchases;
     return openPurchases.filter((p) => p.party_entity_id === payeeId);
   }, [openPurchases, payeeId]);
 
@@ -115,9 +114,12 @@ export function PaymentVoucher() {
   const handlePurchaseSelect = (invId: string) => {
     setSelectedPurchaseId(invId);
     if (invId !== "none") {
-      const p = supplierPurchases.find((i) => i.id === invId);
+      const p = openPurchases.find((i) => i.id === invId);
       if (p) {
         setAmount(p.balance_due.toString());
+        if (p.party_entity_id && !payeeId) {
+          setPayeeId(p.party_entity_id);
+        }
       }
     }
   };
@@ -174,6 +176,9 @@ export function PaymentVoucher() {
         await updateVoucher(editingVoucherId, payload);
       } else {
         await insertVoucher(payload);
+        if (selectedPurchaseId !== "none") {
+          await applyVoucherSettlement(selectedPurchaseId, payAmount);
+        }
       }
 
       triggerRefresh();
@@ -417,7 +422,7 @@ export function PaymentVoucher() {
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Select Supplier / Party" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent searchable searchPlaceholder="Search suppliers...">
                     {parties.map((p) => (
                       <SelectItem key={p.id} value={p.id}>
                         {p.name} ({p.type})
@@ -427,24 +432,39 @@ export function PaymentVoucher() {
                 </Select>
               </div>
 
-              {supplierPurchases.length > 0 && (
-                <div className="space-y-1 p-2.5 rounded bg-muted/40 border">
-                  <Label className="text-[11px] font-semibold text-primary">Settle Open Purchase Bill (Optional):</Label>
-                  <Select value={selectedPurchaseId} onValueChange={handlePurchaseSelect}>
-                    <SelectTrigger className="h-8 text-xs bg-background">
-                      <SelectValue placeholder="Select bill or on-account" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">-- General / On Account (No specific invoice) --</SelectItem>
-                      {supplierPurchases.map((inv) => (
-                        <SelectItem key={inv.id} value={inv.id}>
-                          {inv.voucher_number} • Due: ₹{Number(inv.balance_due).toLocaleString()} (Date: {new Date(inv.voucher_date).toLocaleDateString()})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+              <div className="space-y-1 p-2.5 rounded bg-muted/40 border">
+                <Label className="text-[11px] font-semibold text-primary">
+                  Settle Open Purchase Bill (Optional):
+                </Label>
+                {supplierPurchases.length > 0 ? (
+                  <>
+                    <Select value={selectedPurchaseId} onValueChange={handlePurchaseSelect}>
+                      <SelectTrigger className="h-8 text-xs bg-background">
+                        <SelectValue placeholder="Select open purchase bill or on-account" />
+                      </SelectTrigger>
+                      <SelectContent searchable searchPlaceholder="Search purchase bill #...">
+                        <SelectItem value="none">-- General / On Account (No specific invoice) --</SelectItem>
+                        {supplierPurchases.map((inv) => (
+                          <SelectItem key={inv.id} value={inv.id}>
+                            {inv.voucher_number} {inv.party_entity_name ? `• ${inv.party_entity_name}` : ""} • Due: ₹{Number(inv.balance_due).toLocaleString()} ({new Date(inv.voucher_date).toLocaleDateString()})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[10px] text-muted-foreground">
+                      {payeeId
+                        ? "Selecting a bill auto-fills the due amount and updates its remaining balance."
+                        : "Pick an open bill directly to auto-select its supplier and due amount."}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {payeeId
+                      ? "No pending purchase bills for this supplier (payment will be recorded on-account)."
+                      : "No pending purchase bills found."}
+                  </p>
+                )}
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
