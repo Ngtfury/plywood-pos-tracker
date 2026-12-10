@@ -115,6 +115,7 @@ export function Banking() {
   const [syncBalanceToCsv, setSyncBalanceToCsv] = useState(false);
   const [sortOrder, setSortOrder] = useState<"si_asc" | "oldest" | "newest">("si_asc");
   const [monthFilter, setMonthFilter] = useState<string>("ALL");
+  const [hideLinkedParty, setHideLinkedParty] = useState<boolean>(true);
 
   // Manual Statement Modal (with full linking)
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -279,6 +280,14 @@ export function Banking() {
     () => orderedStatements.filter((s) => s.review_status === "auto_added" || s.review_status === "merged"),
     [orderedStatements]
   );
+
+  const displayedReconciledStatements = useMemo(() => {
+    if (!hideLinkedParty) return reconciledStatements;
+    return reconciledStatements.filter((s) => {
+      const linked = s.matched_transaction;
+      return !(linked?.entity_id || linked?.entities?.name);
+    });
+  }, [reconciledStatements, hideLinkedParty]);
 
   const depositCategories = useMemo(
     () => categories.filter((c) => c.type === "IN" || c.type === "BOTH"),
@@ -1079,6 +1088,20 @@ export function Banking() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {activeTab === "RECONCILED" && (
+            <Button
+              type="button"
+              variant={hideLinkedParty ? "default" : "outline"}
+              size="sm"
+              onClick={() => setHideLinkedParty((v) => !v)}
+              className="h-8 text-xs cursor-pointer"
+              title="Hide rows that already have a linked party/contact"
+            >
+              {hideLinkedParty
+                ? `Unlinked Party Only (${displayedReconciledStatements.length})`
+                : `Showing All Reconciled (${reconciledStatements.length})`}
+            </Button>
+          )}
           {availableMonths.length > 0 && (
             <Select value={monthFilter} onValueChange={setMonthFilter}>
               <SelectTrigger className="h-8 text-xs w-40">
@@ -1385,9 +1408,9 @@ export function Banking() {
                   <TableHead className="w-10">
                     <input
                       type="checkbox"
-                      checked={reconciledStatements.length > 0 && reconciledStatements.every((s) => selectedStmtIds.has(s.id))}
+                      checked={displayedReconciledStatements.length > 0 && displayedReconciledStatements.every((s) => selectedStmtIds.has(s.id))}
                       onChange={(e) => {
-                        if (e.target.checked) setSelectedStmtIds(new Set(reconciledStatements.map((s) => s.id)));
+                        if (e.target.checked) setSelectedStmtIds(new Set(displayedReconciledStatements.map((s) => s.id)));
                         else setSelectedStmtIds(new Set());
                       }}
                     />
@@ -1405,14 +1428,16 @@ export function Banking() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {reconciledStatements.length === 0 ? (
+                {displayedReconciledStatements.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={11} className="text-center py-10 text-muted-foreground text-sm">
-                      No reconciled statements found. Import a CSV statement or add an entry manually.
+                      {hideLinkedParty && reconciledStatements.length > 0
+                        ? "All reconciled statement rows now have a linked party! Toggle 'Unlinked Party Only' above to view all."
+                        : "No reconciled statements found. Import a CSV statement or add an entry manually."}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  reconciledStatements.map((stmt, idx) => {
+                  displayedReconciledStatements.map((stmt, idx) => {
                     const linked = stmt.matched_transaction;
                     const si = extractSiNo(stmt.id);
                     return (

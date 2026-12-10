@@ -42,6 +42,7 @@ interface QuickEntryModalProps {
 }
 
 export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = null }: QuickEntryModalProps) {
+  const [entryType, setEntryType] = useState<"IN" | "OUT">(initialTransaction?.type || type);
   const [amount, setAmount] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [entityId, setEntityId] = useState("");
@@ -73,11 +74,16 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [currentCompanyBalance, setCurrentCompanyBalance] = useState<number>(0);
 
   useEffect(() => {
-    getCategories(type).then(setCategories).catch(console.error);
+    getCategories(entryType)
+      .then((cats) => {
+        setCategories(cats);
+        setCategoryId((prev) => (prev && cats.some((c) => c.id === prev) ? prev : ""));
+      })
+      .catch(console.error);
     getEntities().then(setEntities).catch(console.error);
     getCustomFields().then(setCustomFields).catch(console.error);
     getBankAccounts().then(setBankAccounts).catch(console.error);
-  }, [type, refreshTrigger]);
+  }, [entryType, refreshTrigger]);
 
   // Load active company's live current balance
   useEffect(() => {
@@ -92,6 +98,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   // Reset form when modal opens
   useEffect(() => {
     if (isOpen) {
+      setEntryType(initialTransaction?.type || type);
       const payment = initialTransaction?.custom_data || {};
       const initialAmount = initialTransaction ? String(initialTransaction.amount) : "";
       setAmount(initialAmount);
@@ -149,12 +156,12 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const selectedBankAccount = bankAccounts.find((bank) => bank.id === bankAccountId);
 
   // Live balance calculation: ONLY cash portion alters Cash-in-Hand!
-  const projectedCashBalance = type === "IN"
+  const projectedCashBalance = entryType === "IN"
     ? currentCompanyBalance + receivedCash
     : currentCompanyBalance - receivedCash;
   const totalBankBalance = bankAccounts.filter((b) => b.is_active).reduce((s, b) => s + (Number(b.current_balance) || 0), 0);
   const selectedBankLiveBalance = Number(selectedBankAccount?.current_balance || 0);
-  const projectedSelectedBankBalance = type === "IN"
+  const projectedSelectedBankBalance = entryType === "IN"
     ? selectedBankLiveBalance + receivedBank
     : selectedBankLiveBalance - receivedBank;
 
@@ -185,14 +192,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
 
     if (activeAmount > 0) {
       if (Math.abs(receivedBreakdownTotal - activeAmount) > 0.005) {
-        alert(`Cash Amount and Bank Transfer Amount must equal Total Amount ${type === "IN" ? "Received" : "Paid"} (₹${activeAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`);
+        alert(`Cash Amount and Bank Transfer Amount must equal Total Amount ${entryType === "IN" ? "Received" : "Paid"} (₹${activeAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`);
         return;
       }
       if (receivedBank > 0 && !bankAccountId) {
-        setValidationError(`Select the ${type === "IN" ? "receiving" : "paying"} bank account for the bank transfer.`);
+        setValidationError(`Select the ${entryType === "IN" ? "receiving" : "paying"} bank account for the bank transfer.`);
         return;
       }
-      if (type === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) {
+      if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) {
         setValidationError("Expense exceeds the selected bank account's available balance.");
         return;
       }
@@ -208,7 +215,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
 
         const transaction = {
           id: initialTransaction?.id,
-          type,
+          type: entryType,
           amount: paid, // actual immediate cashflow
           total_amount: total,
           paid_amount: paid,
@@ -241,7 +248,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         const amt = parseFloat(amount) || 0;
         const transaction = {
           id: initialTransaction?.id,
-          type,
+          type: entryType,
           amount: amt,
           total_amount: amt,
           paid_amount: amt,
@@ -290,7 +297,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       if (paid > 0) {
         if (Math.abs(receivedBreakdownTotal - paid) > 0.005) return false;
         if (receivedBank > 0 && !bankAccountId) return false;
-        if (type === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
+        if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
       }
       return true;
     }
@@ -298,13 +305,13 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     if (amt <= 0) return false;
     if (Math.abs(receivedBreakdownTotal - amt) > 0.005) return false;
     if (receivedBank > 0 && !bankAccountId) return false;
-    if (type === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
+    if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
     return true;
   };
 
   const renderPaymentModeSection = (targetAmount: number, isUpfront = false) => (
     <div className={`rounded-lg border p-3.5 space-y-3 ${
-      type === "IN" 
+      entryType === "IN" 
         ? "border-emerald-500/30 bg-emerald-500/5" 
         : "border-rose-500/30 bg-rose-500/5"
     }`}>
@@ -312,8 +319,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         <div className="flex items-center justify-between">
           <Label className="font-semibold">
             {isUpfront 
-              ? (type === "IN" ? "Upfront Receipt Mode" : "Upfront Payment Mode") 
-              : (type === "IN" ? "Receipt Mode" : "Payment Mode")}
+              ? (entryType === "IN" ? "Upfront Receipt Mode" : "Upfront Payment Mode") 
+              : (entryType === "IN" ? "Receipt Mode" : "Payment Mode")}
           </Label>
           {isUpfront && targetAmount > 0 && (
             <span className="text-xs text-muted-foreground font-medium">
@@ -351,7 +358,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
 
       {paymentMode !== "bank_transfer_only" && (
         <div className="space-y-2">
-          <Label htmlFor="cashAmount">{type === "IN" ? "Cash Amount (₹)" : "Cash Paid (₹)"}</Label>
+          <Label htmlFor="cashAmount">{entryType === "IN" ? "Cash Amount (₹)" : "Cash Paid (₹)"}</Label>
           <Input
             id="cashAmount"
             type="number"
@@ -365,7 +372,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       )}
       {paymentMode !== "cash_only" && (
         <div className="space-y-2">
-          <Label htmlFor="bankAmount">{type === "IN" ? "Bank Transfer Amount (₹)" : "Bank Paid (₹)"}</Label>
+          <Label htmlFor="bankAmount">{entryType === "IN" ? "Bank Transfer Amount (₹)" : "Bank Paid (₹)"}</Label>
           <Input
             id="bankAmount"
             type="number"
@@ -380,10 +387,10 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       {receivedBank > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <Label>{type === "IN" ? "Deposit Bank Account *" : "Bank Account *"}</Label>
+            <Label>{entryType === "IN" ? "Deposit Bank Account *" : "Bank Account *"}</Label>
             <Select value={bankAccountId} onValueChange={handleBankAccountChange}>
               <SelectTrigger>
-                <SelectValue placeholder={`Select ${type === "IN" ? "receiving" : "paying"} bank`} />
+                <SelectValue placeholder={`Select ${entryType === "IN" ? "receiving" : "paying"} bank`} />
               </SelectTrigger>
               <SelectContent>
                 {bankAccounts.filter((bank) => bank.is_active).map((bank) => (
@@ -403,7 +410,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                     .toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                 </span>
               </div>
-              {type === "OUT" && (
+              {entryType === "OUT" && (
                 <div className="flex items-center justify-between mt-1">
                   <span className="text-muted-foreground">Balance After Expense</span>
                   <span className="font-semibold text-emerald-400">
@@ -427,7 +434,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         </div>
       )}
       <div className={`text-sm font-medium ${Math.abs(receivedBreakdownTotal - targetAmount) <= 0.005 ? "text-emerald-400" : "text-rose-400"}`}>
-        Allocated: ₹{receivedBreakdownTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} / {type === "IN" ? (isUpfront ? "Received Upfront" : "Received") : (isUpfront ? "Paid Upfront" : "Paid")}: ₹{targetAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+        Allocated: ₹{receivedBreakdownTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} / {entryType === "IN" ? (isUpfront ? "Received Upfront" : "Received") : (isUpfront ? "Paid Upfront" : "Paid")}: ₹{targetAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
       </div>
     </div>
   );
@@ -437,14 +444,40 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       <DialogContent className="sm:max-w-[620px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center justify-between pr-6">
-            <span>{initialTransaction ? "Edit" : "Quick"} {type === "IN" ? "Income" : "Expense"}</span>
+            <span>{initialTransaction ? "Edit" : "Quick"} {entryType === "IN" ? "Income" : "Expense"}</span>
             <span className="text-xs px-2.5 py-1 rounded-full bg-muted font-normal text-muted-foreground">
-              {type === "IN" ? "Sales / Cash Receipt" : "Purchase / Bill Payment"}
+              {entryType === "IN" ? "Sales / Cash Receipt" : "Purchase / Bill Payment"}
             </span>
           </DialogTitle>
         </DialogHeader>
         
         <form onSubmit={handleSubmit} className="flex flex-col gap-4 py-2">
+          {initialTransaction && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-muted/60 border border-border">
+              <button
+                type="button"
+                onClick={() => setEntryType("IN")}
+                className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  entryType === "IN"
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Income (IN)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEntryType("OUT")}
+                className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  entryType === "OUT"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Expense (OUT)
+              </button>
+            </div>
+          )}
           
           {/* Separate Live Cash in Hand & Live Bank Balance Indicators */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -464,8 +497,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               </div>
               {receivedCash > 0 ? (
                 <div className="flex items-center justify-end gap-1.5 font-mono text-[11px] mt-1 pt-1 border-t border-border/50">
-                  <span className={type === "IN" ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
-                    {type === "IN" ? "+" : "-"}₹{receivedCash.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                  <span className={entryType === "IN" ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                    {entryType === "IN" ? "+" : "-"}₹{receivedCash.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
                   </span>
                   <span className="text-muted-foreground">→</span>
                   <span className={`font-bold ${projectedCashBalance >= 0 ? "text-foreground" : "text-rose-400"}`}>
@@ -493,8 +526,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               </div>
               {receivedBank > 0 && selectedBankAccount ? (
                 <div className="flex items-center justify-end gap-1.5 font-mono text-[11px] mt-1 pt-1 border-t border-border/50">
-                  <span className={type === "IN" ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
-                    {type === "IN" ? "+" : "-"}₹{receivedBank.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                  <span className={entryType === "IN" ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                    {entryType === "IN" ? "+" : "-"}₹{receivedBank.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
                   </span>
                   <span className="text-muted-foreground">→</span>
                   <span className={`font-bold ${projectedSelectedBankBalance >= 0 ? "text-foreground" : "text-rose-400"}`}>
@@ -518,7 +551,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               <div>
                 <p className="text-sm font-semibold leading-none">Credit / Partial Payment</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {type === "IN" ? "Customer will pay remaining amount later" : "We will pay balance to supplier later"}
+                  {entryType === "IN" ? "Customer will pay remaining amount later" : "We will pay balance to supplier later"}
                 </p>
               </div>
             </div>
@@ -671,7 +704,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 <div className="rounded-lg border border-dashed border-muted-foreground/30 bg-muted/20 p-3 text-xs text-muted-foreground flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <AlertCircle className="h-4 w-4 text-amber-500" />
-                    <span>100% Credit — No upfront {type === "IN" ? "cash or bank received" : "cash or bank paid"}.</span>
+                    <span>100% Credit — No upfront {entryType === "IN" ? "cash or bank received" : "cash or bank paid"}.</span>
                   </div>
                   <span className="font-semibold text-amber-500 font-mono">
                     ₹{calcTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} Due
@@ -730,11 +763,11 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           </div>
 
           {/* Custom Fields Section */}
-          {customFields.filter(f => f.apply_to === "BOTH" || f.apply_to === type).length > 0 && (
+          {customFields.filter(f => f.apply_to === "BOTH" || f.apply_to === entryType).length > 0 && (
             <div className="pt-3 border-t space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Custom Fields</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {customFields.filter(f => f.apply_to === "BOTH" || f.apply_to === type).map(field => (
+                {customFields.filter(f => f.apply_to === "BOTH" || f.apply_to === entryType).map(field => (
                   <div key={field.id} className="space-y-1.5">
                     <Label htmlFor={`custom_${field.id}`}>{field.name}</Label>
                     <Input 
@@ -759,7 +792,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               <Button 
                 type="submit" 
                 disabled={loading || !isFormValid()} 
-                className={type === "IN" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-rose-600 hover:bg-rose-700 text-white"}
+                className={entryType === "IN" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-rose-600 hover:bg-rose-700 text-white"}
               >
                 {loading ? (
                   <span className="flex items-center gap-1.5">
@@ -767,7 +800,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                     Saving...
                   </span>
                 ) : (
-                  `Save ${type === "IN" ? "Income" : "Expense"}`
+                  `Save ${entryType === "IN" ? "Income" : "Expense"}`
                 )}
               </Button>
             </div>
