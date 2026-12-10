@@ -1107,7 +1107,20 @@ export async function setCompanyOpeningBalance(amount: number, companyId?: strin
 export function calculateCompanyCurrentBalance(
   transactions: Transaction[],
   openingBalance: number,
-  companyId?: string | null
+  companyId?: string | null,
+  vouchers?: Array<{
+    voucher_type: string;
+    paid_amount: number;
+    payment_method?: string | null;
+    status?: string | null;
+    business_entity_id?: string | null;
+  }>,
+  salaryRecords?: Array<{
+    paid_amount: number;
+    payment_method?: string | null;
+    status?: string | null;
+    business_entity_id?: string | null;
+  }>
 ): { currentBalance: number; totalCashIn: number; totalCashOut: number } {
   let totalCashIn = 0;
   let totalCashOut = 0;
@@ -1149,6 +1162,33 @@ export function calculateCompanyCurrentBalance(
     }
   }
 
+  // Include formal Cash Vouchers (Sales/Receipt = Cash IN, Purchase/Payment/Expense = Cash OUT)
+  for (const v of vouchers || []) {
+    if (v.status && v.status !== 'posted') continue;
+    if (v.payment_method !== 'cash') continue;
+    if (companyId && companyId !== 'ALL' && v.business_entity_id && v.business_entity_id !== companyId) {
+      continue;
+    }
+    const amt = Number(v.paid_amount) || 0;
+    if (amt <= 0) continue;
+    if (v.voucher_type === 'sales' || v.voucher_type === 'receipt') {
+      totalCashIn += amt;
+    } else {
+      totalCashOut += amt;
+    }
+  }
+
+  // Include Cash Salary disbursements
+  for (const s of salaryRecords || []) {
+    if (!['partial', 'paid'].includes(s.status || '')) continue;
+    if (s.payment_method !== 'cash') continue;
+    if (companyId && companyId !== 'ALL' && s.business_entity_id && s.business_entity_id !== companyId) {
+      continue;
+    }
+    const amt = Number(s.paid_amount) || 0;
+    if (amt > 0) totalCashOut += amt;
+  }
+
   const currentBalance = Math.round((openingBalance + totalCashIn - totalCashOut) * 100) / 100;
   return {
     currentBalance,
@@ -1158,14 +1198,60 @@ export function calculateCompanyCurrentBalance(
 }
 
 /**
+ * Fetches transactions, cash vouchers, cash salaries, and opening balance
+ * to compute the exact live Cash-in-Hand balance for a company.
+ */
+export async function getCompanyLiveCashBalance(companyId?: string | null): Promise<{
+  currentBalance: number;
+  totalCashIn: number;
+  totalCashOut: number;
+  openingBalance: number;
+  transactions: Transaction[];
+  vouchers: any[];
+  salaryRecords: any[];
+}> {
+  const supabase = getSupabase();
+  const [txns, opBal, { data: vchs }, { data: sals }] = await Promise.all([
+    getTransactions(),
+    getCompanyOpeningBalance(companyId),
+    supabase
+      .from('vouchers')
+      .select('voucher_type, paid_amount, payment_method, status, business_entity_id')
+      .eq('status', 'posted')
+      .eq('payment_method', 'cash'),
+    supabase
+      .from('salary_records')
+      .select('paid_amount, payment_method, status, business_entity_id')
+      .eq('payment_method', 'cash'),
+  ]);
+
+  const stats = calculateCompanyCurrentBalance(txns, opBal, companyId, vchs || [], sals || []);
+  return {
+    ...stats,
+    openingBalance: opBal,
+    transactions: txns,
+    vouchers: vchs || [],
+    salaryRecords: sals || [],
+  };
+}
+
+/**
  * Directly sets the desired current balance for a company by adjusting its opening balance baseline.
  */
 export async function setCompanyDesiredCurrentBalance(
   targetBalance: number,
   transactions: Transaction[],
-  companyId?: string | null
+  companyId?: string | null,
+  vouchers?: any[],
+  salaryRecords?: any[]
 ): Promise<number> {
-  const { totalCashIn, totalCashOut } = calculateCompanyCurrentBalance(transactions, 0, companyId);
+  const { totalCashIn, totalCashOut } = calculateCompanyCurrentBalance(
+    transactions,
+    0,
+    companyId,
+    vouchers,
+    salaryRecords
+  );
   const newOpening = Math.round((targetBalance - (totalCashIn - totalCashOut)) * 100) / 100;
   await setCompanyOpeningBalance(newOpening, companyId);
   return newOpening;

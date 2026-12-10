@@ -25,8 +25,7 @@ import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector"
 import { getPnlSummary, getVouchers, getBusinessEntities, getBankAccounts } from "@/lib/db/accounting";
 import type { BankAccount } from "@/lib/db/erp";
 import {
-  getCompanyOpeningBalance,
-  calculateCompanyCurrentBalance,
+  getCompanyLiveCashBalance,
 } from "@/lib/db/queries";
 
 interface ChartData {
@@ -105,11 +104,11 @@ export function Dashboard() {
         paymentStatus: "unpaid",
         businessEntityId: selectedEntityId || undefined,
       }),
-      getCompanyOpeningBalance(selectedEntityId),
+      getCompanyLiveCashBalance(selectedEntityId),
       getBusinessEntities(),
       getBankAccounts(selectedEntityId || undefined),
     ])
-      .then(([txns, pnl, unpaidPur, unpaidSal, opBal, entList, bnkList]) => {
+      .then(([txns, pnl, unpaidPur, unpaidSal, liveCash, entList, bnkList]) => {
         setAllTransactions(txns);
         setPnlData(pnl);
         setBankAccounts(bnkList.filter((b) => b.is_active !== false));
@@ -119,13 +118,12 @@ export function Dashboard() {
         setOutstandingPayable(payables);
         setOutstandingReceivable(receivables);
 
-        const currentBal = calculateCompanyCurrentBalance(txns, opBal, selectedEntityId);
-        setCompanyCurrentBalance(currentBal.currentBalance);
+        setCompanyCurrentBalance(liveCash.currentBalance);
         if (selectedEntityId) {
           const found = entList.find((e: any) => e.id === selectedEntityId);
           setEntityName(found ? found.name : "Company Balance");
         } else {
-          setEntityName("Total Consolidated");
+          setEntityName(entList[0]?.name || "Company Balance");
         }
       })
       .catch(console.error)

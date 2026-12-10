@@ -3,8 +3,7 @@ import {
   getTransactions,
   deleteTransactions,
   Transaction,
-  getCompanyOpeningBalance,
-  calculateCompanyCurrentBalance,
+  getCompanyLiveCashBalance,
 } from "@/lib/db/queries";
 import { getBankAccounts } from "@/lib/db/accounting";
 import type { BankAccount } from "@/lib/db/erp";
@@ -46,13 +45,12 @@ export function Transactions() {
     Promise.all([
       getTransactions(),
       getBankAccounts(),
-      getCompanyOpeningBalance(selectedEntityId),
+      getCompanyLiveCashBalance(selectedEntityId),
     ])
-      .then(([transactionList, bankAccountList, opBal]) => {
+      .then(([transactionList, bankAccountList, liveCash]) => {
         setTransactions(transactionList);
         setBankAccounts(bankAccountList);
-        const bal = calculateCompanyCurrentBalance(transactionList, opBal, selectedEntityId);
-        setCurrentBal(bal.currentBalance);
+        setCurrentBal(liveCash.currentBalance);
       })
       .catch(console.error)
       .finally(() => setLoading(false));

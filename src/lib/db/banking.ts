@@ -652,7 +652,7 @@ export async function importBankStatementBatch(params: {
       return Math.abs(tAmt - cashAmount) < 0.01;
     });
 
-    const seq = String(i).padStart(5, '0');
+    const seq = String(row.siNo != null ? row.siNo : i + 1).padStart(6, '0');
     const stmtId = `bst_${batchTimestamp}_${seq}_${Math.floor(Math.random() * 1000)}`;
     const ref = row.chequeNo || null;
     const bal = row.balance != null ? row.balance : null;

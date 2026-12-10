@@ -2,7 +2,7 @@ name: Build Windows App (.exe)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, client-ibsons ]
   workflow_dispatch:
 
 jobs:
@@ -13,6 +13,20 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Determine Release Variant
+        id: variant
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_name }}" -eq "client-ibsons") {
+            echo "tag_suffix=-ibsons" >> $env:GITHUB_OUTPUT
+            echo "name_suffix= Ibsons" >> $env:GITHUB_OUTPUT
+            echo "artifact_name=Plywood-POS-Ibsons-Windows-x64" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "tag_suffix=" >> $env:GITHUB_OUTPUT
+            echo "name_suffix=" >> $env:GITHUB_OUTPUT
+            echo "artifact_name=Plywood-POS-Windows-x64" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -31,8 +45,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: 'Plywood POS v__VERSION__'
+          tagName: v__VERSION__${{ steps.variant.outputs.tag_suffix }}
+          releaseName: 'Plywood POS${{ steps.variant.outputs.name_suffix }} v__VERSION__'
           releaseBody: 'Production release for Windows (.exe / .msi)'
           releaseDraft: true
           prerelease: false
@@ -41,7 +55,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Plywood-POS-Windows-x64
+          name: ${{ steps.variant.outputs.artifact_name }}
           path: |
             src-tauri/target/release/Plywood POS.exe
             src-tauri/target/release/bundle/nsis/*.exe

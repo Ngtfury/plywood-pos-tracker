@@ -41,6 +41,8 @@ export function Production() {
 
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<ProductionEntry[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingBulk, setDeletingBulk] = useState(false);
   const [plywoodProducts, setPlywoodProducts] = useState<Product[]>([]);
   const [faceVeneerProducts, setFaceVeneerProducts] = useState<Product[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
@@ -261,6 +263,33 @@ export function Production() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <BusinessEntitySelector />
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={deletingBulk}
+              onClick={async () => {
+                if (!window.confirm(`Permanently delete ${selectedIds.size} selected production batch(es)?`)) return;
+                setDeletingBulk(true);
+                try {
+                  for (const id of Array.from(selectedIds)) {
+                    await deleteProductionEntry(id);
+                  }
+                  setSelectedIds(new Set());
+                  triggerRefresh();
+                  await loadData();
+                } catch (err: any) {
+                  alert("Failed to delete some entries: " + (err?.message || err));
+                } finally {
+                  setDeletingBulk(false);
+                }
+              }}
+              className="cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4 mr-1.5" />
+              {deletingBulk ? "Deleting..." : `Delete Selected (${selectedIds.size})`}
+            </Button>
+          )}
           <Button onClick={handleOpenNewEntry} className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
             <PlusCircle className="h-4 w-4 mr-2" /> New Production Batch
           </Button>
@@ -326,6 +355,16 @@ export function Production() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <input
+                    type="checkbox"
+                    checked={entries.length > 0 && entries.every((item) => selectedIds.has(item.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedIds(new Set(entries.map((item) => item.id)));
+                      else setSelectedIds(new Set());
+                    }}
+                  />
+                </TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead>Plywood Product</TableHead>
                 <TableHead>Size (ft)</TableHead>
@@ -341,13 +380,27 @@ export function Production() {
             <TableBody>
               {entries.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
                     No production entries found for this entity. Click "New Production Batch" to record factory output.
                   </TableCell>
                 </TableRow>
               ) : (
                 entries.map((item) => (
                   <TableRow key={item.id}>
+                    <TableCell>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(item.id)}
+                        onChange={() => {
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(item.id)) next.delete(item.id);
+                            else next.add(item.id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </TableCell>
                     <TableCell className="font-mono text-xs">
                       {new Date(item.production_date).toLocaleDateString()}
                     </TableCell>

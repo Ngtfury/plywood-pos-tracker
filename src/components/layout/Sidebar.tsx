@@ -23,8 +23,6 @@ import {
   Wallet,
   ShoppingCart,
   ArrowDownToLine,
-  ArrowUpFromLine,
-  DollarSign,
   UserCheck,
   Layers,
 } from "lucide-react";
@@ -72,9 +70,6 @@ const navGroups: NavGroup[] = [
     items: [
       { name: "Sales Voucher", href: "/vouchers/sales", icon: ArrowDownToLine },
       { name: "Purchase Voucher", href: "/vouchers/purchase", icon: ShoppingCart },
-      { name: "Receipt Voucher", href: "/vouchers/receipt", icon: Wallet },
-      { name: "Payment Voucher", href: "/vouchers/payment", icon: ArrowUpFromLine },
-      { name: "Expense Voucher", href: "/vouchers/expense", icon: DollarSign },
       { name: "Salary Journal", href: "/salary", icon: UserCheck },
       { name: "General Journal", href: "/journal", icon: BookOpen },
     ],

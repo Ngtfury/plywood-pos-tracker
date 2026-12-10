@@ -6,6 +6,7 @@
 
 export interface ParsedStatementRow {
   rowNumber: number;
+  siNo?: number;          // Optional SI/Sl. No. from CSV (or sequential row index)
   date: string;           // ISO format "YYYY-MM-DD"
   valueDate?: string;     // ISO format "YYYY-MM-DD"
   particulars: string;
@@ -108,6 +109,25 @@ export function parseBankAmount(val: any): number {
 }
 
 /**
+ * Parses signed monetary balance values (preserving negative / Dr OD balances):
+ * e.g. "-100,000.00", "1,00,000 Dr", "-100,000rs" -> -100000
+ */
+export function parseBankSignedAmount(val: any): number | undefined {
+  if (val == null) return undefined;
+  if (typeof val === 'number') return isNaN(val) ? undefined : val;
+
+  const str = String(val).trim();
+  if (!str || str.toLowerCase() === 'xx' || str === '-') return undefined;
+
+  const isDr = /\bdr\b/i.test(str);
+  const sanitized = str.replace(/[^0-9.-]/g, '');
+  const num = parseFloat(sanitized);
+  if (isNaN(num)) return undefined;
+  if (isDr && num > 0) return -num;
+  return num;
+}
+
+/**
  * Splits a CSV line taking into account double quotes.
  */
 function splitCsvLine(line: string, delimiter: string): string[] {
@@ -190,6 +210,7 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
   }
 
   // 2. Map Column Indices
+  let siCol = -1;
   let dateCol = -1;
   let valueDateCol = -1;
   let particularsCol = -1;
@@ -201,7 +222,9 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
   headers.forEach((h, idx) => {
     const cleanH = h.toLowerCase().trim();
 
-    if (dateCol === -1 && /^(transaction\s*date|txn\s*date|trans\s*date|date)$/i.test(cleanH)) {
+    if (siCol === -1 && /^(sl\.?\s*no\.?|si\.?\s*no\.?|sr\.?\s*no\.?|s\.?\s*no\.?|serial)$/i.test(cleanH)) {
+      siCol = idx;
+    } else if (dateCol === -1 && /^(transaction\s*date|txn\s*date|trans\s*date|date)$/i.test(cleanH)) {
       dateCol = idx;
     } else if (valueDateCol === -1 && /value\s*date/i.test(cleanH)) {
       valueDateCol = idx;
@@ -257,7 +280,9 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
 
     const withdrawals = withdrawalsCol >= 0 ? parseBankAmount(cols[withdrawalsCol]) : 0;
     const deposits = depositsCol >= 0 ? parseBankAmount(cols[depositsCol]) : 0;
-    const balance = balanceCol >= 0 && cols[balanceCol] ? parseBankAmount(cols[balanceCol]) : undefined;
+    const balance = balanceCol >= 0 && cols[balanceCol] ? parseBankSignedAmount(cols[balanceCol]) : undefined;
+    const rawSi = siCol >= 0 && cols[siCol] ? parseInt(String(cols[siCol]).replace(/[^0-9]/g, ''), 10) : NaN;
+    const siNo = !isNaN(rawSi) && rawSi > 0 ? rawSi : parsedRows.length + 1;
 
     // Must have at least a withdrawal or deposit > 0
     if (withdrawals <= 0 && deposits <= 0) {
@@ -275,6 +300,7 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
 
     parsedRows.push({
       rowNumber: i + 1,
+      siNo,
       date: normalizedDate,
       valueDate,
       particulars,

@@ -22,9 +22,7 @@ import {
   addTransaction, 
   updateTransaction, 
   getCustomFields, 
-  getTransactions,
-  getCompanyOpeningBalance,
-  calculateCompanyCurrentBalance,
+  getCompanyLiveCashBalance,
   Category, 
   Entity, 
   CustomFieldDef, 
@@ -84,12 +82,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   // Load active company's live current balance
   useEffect(() => {
     if (!isOpen) return;
-    Promise.all([
-      getTransactions(),
-      getCompanyOpeningBalance(selectedEntityId),
-    ])
-      .then(([txns, opBal]) => {
-        const bal = calculateCompanyCurrentBalance(txns, opBal, selectedEntityId);
+    getCompanyLiveCashBalance(selectedEntityId)
+      .then((bal) => {
         setCurrentCompanyBalance(bal.currentBalance);
       })
       .catch(console.error);

@@ -64,6 +64,8 @@ export function Journal() {
 
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingBulk, setDeletingBulk] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
 
@@ -275,6 +277,33 @@ export function Journal() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <BusinessEntitySelector />
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={deletingBulk}
+              onClick={async () => {
+                if (!window.confirm(`Permanently delete ${selectedIds.size} selected journal entry(s)?`)) return;
+                setDeletingBulk(true);
+                try {
+                  for (const id of Array.from(selectedIds)) {
+                    await deleteJournalEntry(id);
+                  }
+                  setSelectedIds(new Set());
+                  triggerRefresh();
+                  await loadData();
+                } catch (err: any) {
+                  alert("Failed to delete some journal entries: " + (err?.message || err));
+                } finally {
+                  setDeletingBulk(false);
+                }
+              }}
+              className="cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4 mr-1.5" />
+              {deletingBulk ? "Deleting..." : `Delete Selected (${selectedIds.size})`}
+            </Button>
+          )}
           <Button onClick={openNewJournal} className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
             <PlusCircle className="h-4 w-4 mr-2" /> New Journal Entry
           </Button>
@@ -327,6 +356,16 @@ export function Journal() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <input
+                    type="checkbox"
+                    checked={entries.length > 0 && entries.every((j) => selectedIds.has(j.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedIds(new Set(entries.map((j) => j.id)));
+                      else setSelectedIds(new Set());
+                    }}
+                  />
+                </TableHead>
                 <TableHead className="w-10"></TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead>Reference</TableHead>
@@ -341,7 +380,7 @@ export function Journal() {
             <TableBody>
               {entries.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
                     No journal entries recorded. Click "New Journal Entry" to log manual accounting adjustments.
                   </TableCell>
                 </TableRow>
@@ -355,6 +394,20 @@ export function Journal() {
                         className="hover:bg-muted/40 cursor-pointer"
                         onClick={() => toggleExpand(j.id)}
                       >
+                        <TableCell onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(j.id)}
+                            onChange={() => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(j.id)) next.delete(j.id);
+                                else next.add(j.id);
+                                return next;
+                              });
+                            }}
+                          />
+                        </TableCell>
                         <TableCell>
                           <Button variant="ghost" size="icon" className="h-6 w-6">
                             {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}

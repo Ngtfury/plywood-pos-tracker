@@ -39,6 +39,8 @@ export function Salary() {
 
   const [loading, setLoading] = useState(true);
   const [records, setRecords] = useState<SalaryRecord[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingBulk, setDeletingBulk] = useState(false);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [partners, setPartners] = useState<Partner[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
@@ -382,6 +384,33 @@ export function Salary() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <BusinessEntitySelector />
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={deletingBulk}
+              onClick={async () => {
+                if (!window.confirm(`Permanently delete ${selectedIds.size} selected salary record(s)?`)) return;
+                setDeletingBulk(true);
+                try {
+                  for (const id of Array.from(selectedIds)) {
+                    await deleteSalaryBooking(id);
+                  }
+                  setSelectedIds(new Set());
+                  triggerRefresh();
+                  await loadData();
+                } catch (err: any) {
+                  alert("Failed to delete some salary records: " + (err?.message || err));
+                } finally {
+                  setDeletingBulk(false);
+                }
+              }}
+              className="cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4 mr-1.5" />
+              {deletingBulk ? "Deleting..." : `Delete Selected (${selectedIds.size})`}
+            </Button>
+          )}
           <Button onClick={handleOpenBook} className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
             <PlusCircle className="h-4 w-4 mr-2" /> Book Salary / Accrual
           </Button>
@@ -487,6 +516,16 @@ export function Salary() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <input
+                    type="checkbox"
+                    checked={filteredRecords.length > 0 && filteredRecords.every((r) => selectedIds.has(r.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedIds(new Set(filteredRecords.map((r) => r.id)));
+                      else setSelectedIds(new Set());
+                    }}
+                  />
+                </TableHead>
                 <TableHead>Voucher Date</TableHead>
                 <TableHead>Month</TableHead>
                 <TableHead>Frequency</TableHead>
@@ -502,13 +541,27 @@ export function Salary() {
             <TableBody>
               {filteredRecords.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
                     No salary records logged for {selectedMonth}. Click "Book Salary / Accrual" to add payroll.
                   </TableCell>
                 </TableRow>
               ) : (
                 filteredRecords.map((r) => (
                   <TableRow key={r.id}>
+                    <TableCell>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(r.id)}
+                        onChange={() => {
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(r.id)) next.delete(r.id);
+                            else next.add(r.id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </TableCell>
                     <TableCell className="text-xs">{new Date(r.voucher_date).toLocaleDateString()}</TableCell>
                     <TableCell className="font-mono text-xs font-semibold">{r.salary_month}</TableCell>
                     <TableCell>

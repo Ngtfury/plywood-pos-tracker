@@ -113,7 +113,8 @@ export function Banking() {
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ current: 0, total: 0 });
   const [syncBalanceToCsv, setSyncBalanceToCsv] = useState(false);
-  const [sortOrder, setSortOrder] = useState<"oldest" | "newest">("oldest");
+  const [sortOrder, setSortOrder] = useState<"si_asc" | "oldest" | "newest">("si_asc");
+  const [monthFilter, setMonthFilter] = useState<string>("ALL");
 
   // Manual Statement Modal (with full linking)
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -222,18 +223,51 @@ export function Banking() {
     [bankAccounts, selectedBankId]
   );
 
+  const availableMonths = useMemo(() => {
+    const months = new Set<string>();
+    for (const s of statements) {
+      if (s.txn_date && s.txn_date.length >= 7) {
+        months.add(s.txn_date.slice(0, 7));
+      }
+    }
+    return Array.from(months).sort((a, b) => b.localeCompare(a));
+  }, [statements]);
+
+  const extractSiNo = (id: string): number => {
+    const parts = id.split("_");
+    if (parts.length >= 3) {
+      const n = parseInt(parts[2], 10);
+      if (!isNaN(n)) return n;
+    }
+    return Number.MAX_SAFE_INTEGER;
+  };
+
   const orderedStatements = useMemo(() => {
-    const copy = [...statements];
-    copy.sort((a, b) => {
+    const filtered = monthFilter === "ALL"
+      ? [...statements]
+      : statements.filter((s) => (s.txn_date || "").startsWith(monthFilter));
+
+    filtered.sort((a, b) => {
+      if (sortOrder === "si_asc") {
+        const sa = extractSiNo(a.id);
+        const sb = extractSiNo(b.id);
+        if (sa !== sb) return sa - sb;
+        const da = a.txn_date || "";
+        const db = b.txn_date || "";
+        return da.localeCompare(db) || a.id.localeCompare(b.id);
+      }
       const da = a.txn_date || "";
       const db = b.txn_date || "";
       if (da !== db) {
         return sortOrder === "oldest" ? da.localeCompare(db) : db.localeCompare(da);
       }
+      const sa = extractSiNo(a.id);
+      const sb = extractSiNo(b.id);
+      if (sa !== sb) return sortOrder === "oldest" ? sa - sb : sb - sa;
       return sortOrder === "oldest" ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id);
     });
-    return copy;
-  }, [statements, sortOrder]);
+    return filtered;
+  }, [statements, sortOrder, monthFilter]);
 
   // Categorized Statement Buckets
   const underReviewStatements = useMemo(
@@ -887,13 +921,21 @@ export function Banking() {
                   </CardHeader>
                   <CardContent className="pt-1">
                     <div className="flex items-baseline justify-between">
-                      <span className="text-[11px] text-muted-foreground">Live Bank Balance</span>
+                      <span className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                        Live Bank Balance
+                        {Number(bank.current_balance || 0) < 0 && (
+                          <Badge variant="outline" className="border-rose-500/40 text-rose-400 bg-rose-500/10 text-[9px] px-1 py-0">
+                            OD
+                          </Badge>
+                        )}
+                      </span>
                       <span
                         className={`text-2xl font-bold font-mono ${
                           Number(bank.current_balance) >= 0 ? "text-emerald-400" : "text-rose-400"
                         }`}
                       >
-                        ₹{Number(bank.current_balance || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {Number(bank.current_balance || 0) < 0 ? "-" : ""}₹
+                        {Math.abs(Number(bank.current_balance || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-1.5 pt-1.5 border-t border-border/50">
@@ -1036,17 +1078,47 @@ export function Banking() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {availableMonths.length > 0 && (
+            <Select value={monthFilter} onValueChange={setMonthFilter}>
+              <SelectTrigger className="h-8 text-xs w-40">
+                <SelectValue placeholder="Filter Month" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">All Months</SelectItem>
+                {availableMonths.map((ym) => {
+                  const [yr, mo] = ym.split("-");
+                  const label = new Date(Number(yr), Number(mo) - 1, 1).toLocaleDateString("en-IN", {
+                    month: "short",
+                    year: "numeric",
+                  });
+                  return (
+                    <SelectItem key={ym} value={ym}>
+                      {label}
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+          )}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setSortOrder((prev) => (prev === "oldest" ? "newest" : "oldest"))}
+            onClick={() =>
+              setSortOrder((prev) =>
+                prev === "si_asc" ? "oldest" : prev === "oldest" ? "newest" : "si_asc"
+              )
+            }
             className="h-8 text-xs cursor-pointer gap-1.5"
-            title="Toggle chronological order of statement rows"
+            title="Cycle statement order: Sl. No. -> Oldest -> Newest"
           >
             <ArrowUpDown className="h-3.5 w-3.5" />
-            {sortOrder === "oldest" ? "Order: Oldest → Newest" : "Order: Newest → Oldest"}
+            {sortOrder === "si_asc"
+              ? "Order: Sl. No. (CSV)"
+              : sortOrder === "oldest"
+              ? "Order: Oldest → Newest"
+              : "Order: Newest → Oldest"}
           </Button>
 
         {selectedStmtIds.size > 0 && (
@@ -1320,6 +1392,7 @@ export function Banking() {
                       }}
                     />
                   </TableHead>
+                  <TableHead className="w-14">Sl. No.</TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Particulars</TableHead>
                   <TableHead>Category &amp; Contact</TableHead>
@@ -1334,13 +1407,14 @@ export function Banking() {
               <TableBody>
                 {reconciledStatements.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="text-center py-10 text-muted-foreground text-sm">
+                    <TableCell colSpan={11} className="text-center py-10 text-muted-foreground text-sm">
                       No reconciled statements found. Import a CSV statement or add an entry manually.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  reconciledStatements.map((stmt) => {
+                  reconciledStatements.map((stmt, idx) => {
                     const linked = stmt.matched_transaction;
+                    const si = extractSiNo(stmt.id);
                     return (
                       <TableRow key={stmt.id} className="hover:bg-muted/40">
                         <TableCell>
@@ -1349,6 +1423,9 @@ export function Banking() {
                             checked={selectedStmtIds.has(stmt.id)}
                             onChange={() => toggleSelectStmt(stmt.id)}
                           />
+                        </TableCell>
+                        <TableCell className="text-xs font-mono text-muted-foreground">
+                          {si < Number.MAX_SAFE_INTEGER ? si : idx + 1}
                         </TableCell>
                         <TableCell className="text-xs font-mono">
                           {new Date(stmt.txn_date).toLocaleDateString()}
@@ -1446,6 +1523,7 @@ export function Banking() {
                       }}
                     />
                   </TableHead>
+                  <TableHead className="w-14">Sl. No.</TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Particulars</TableHead>
                   <TableHead>Category &amp; Contact</TableHead>
@@ -1460,13 +1538,14 @@ export function Banking() {
               <TableBody>
                 {orderedStatements.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="text-center py-10 text-muted-foreground text-sm">
+                    <TableCell colSpan={11} className="text-center py-10 text-muted-foreground text-sm">
                       No statement rows found for this bank account.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  orderedStatements.map((stmt) => {
+                  orderedStatements.map((stmt, idx) => {
                     const linked = stmt.matched_transaction;
+                    const si = extractSiNo(stmt.id);
                     return (
                       <TableRow key={stmt.id} className="hover:bg-muted/40">
                         <TableCell>
@@ -1475,6 +1554,9 @@ export function Banking() {
                             checked={selectedStmtIds.has(stmt.id)}
                             onChange={() => toggleSelectStmt(stmt.id)}
                           />
+                        </TableCell>
+                        <TableCell className="text-xs font-mono text-muted-foreground">
+                          {si < Number.MAX_SAFE_INTEGER ? si : idx + 1}
                         </TableCell>
                         <TableCell className="text-xs font-mono">
                           {new Date(stmt.txn_date).toLocaleDateString()}
@@ -1662,7 +1744,8 @@ export function Banking() {
                         }}
                       />
                     </TableHead>
-                    <TableHead>Date</TableHead>
+                    <TableHead className="w-14">Sl. No.</TableHead>
+                  <TableHead>Date</TableHead>
                     <TableHead>Particulars</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
                     <TableHead className="w-40">Category</TableHead>

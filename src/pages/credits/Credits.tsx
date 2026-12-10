@@ -82,6 +82,7 @@ export function Credits() {
   // Loading states with Apple iOS rotating animation
   const [pageLoading, setPageLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Passbook Modal state
   const [selectedLedger, setSelectedLedger] = useState<EntityCreditLedger | null>(null);
@@ -423,8 +424,33 @@ export function Credits() {
           </p>
         </div>
 
-        {/* Top Action Button: ONLY Add Credit */}
+        {/* Top Action Buttons */}
         <div className="flex items-center gap-2.5">
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={async () => {
+                if (!window.confirm(`Permanently delete ALL credit records for ${selectedIds.size} selected contact(s)?`)) return;
+                setActionLoading(`Deleting ${selectedIds.size} credit ledger(s)...`);
+                try {
+                  for (const eid of Array.from(selectedIds)) {
+                    await deleteEntityCredits(eid);
+                  }
+                  setSelectedIds(new Set());
+                  triggerRefresh();
+                } catch (err: any) {
+                  alert("Failed to delete selected credits: " + (err?.message || err));
+                } finally {
+                  setActionLoading(null);
+                }
+              }}
+              className="cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4 mr-1.5" />
+              Delete Selected ({selectedIds.size})
+            </Button>
+          )}
           <Button 
             onClick={() => openAddCreditModal(activeTab === "SUPPLIER" ? "TO_GIVE" : "TO_GET")}
             className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow"
@@ -578,6 +604,16 @@ export function Credits() {
           <Table>
           <TableHeader>
             <TableRow>
+              <TableHead className="w-10">
+                <input
+                  type="checkbox"
+                  checked={filteredLedgers.length > 0 && filteredLedgers.every((l) => selectedIds.has(l.entity.id))}
+                  onChange={(e) => {
+                    if (e.target.checked) setSelectedIds(new Set(filteredLedgers.map((l) => l.entity.id)));
+                    else setSelectedIds(new Set());
+                  }}
+                />
+              </TableHead>
               <TableHead>Contact</TableHead>
               <TableHead>Phone</TableHead>
               {activeTab === "SUPPLIER" ? (
@@ -606,7 +642,7 @@ export function Credits() {
           <TableBody>
             {filteredLedgers.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
+                <TableCell colSpan={8} className="h-32 text-center text-muted-foreground">
                   <HandCoins className="h-8 w-8 mx-auto mb-2 opacity-40" />
                   No credit accounts found. Click <strong>"Add Credit"</strong> above to record a credit!
                 </TableCell>
@@ -626,6 +662,20 @@ export function Credits() {
 
                 return (
                   <TableRow key={ledger.entity.id} className="hover:bg-muted/50 transition-colors">
+                    <TableCell>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(ledger.entity.id)}
+                        onChange={() => {
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(ledger.entity.id)) next.delete(ledger.entity.id);
+                            else next.add(ledger.entity.id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </TableCell>
                     <TableCell>
                       <div>
                         <div className="font-semibold text-foreground flex items-center gap-2">
@@ -706,8 +756,30 @@ export function Credits() {
                           History
                         </Button>
 
-                        {/* Context-aware payment button right near the row */}
-                        {isSupplierTab || (!isCustomerTab && ledger.totalPayable > 0) ? (
+                        {/* Context-aware payment button only when balance is still due */}
+                        {isSupplierTab ? (
+                          ledger.totalPayable > 0 && (
+                            <Button 
+                              size="sm"
+                              onClick={() => openPaymentModal(ledger, "OUT")}
+                              className="h-8 text-xs gap-1 bg-rose-600 hover:bg-rose-700 text-white"
+                            >
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                              Disburse
+                            </Button>
+                          )
+                        ) : isCustomerTab ? (
+                          ledger.totalReceivable > 0 && (
+                            <Button 
+                              size="sm"
+                              onClick={() => openPaymentModal(ledger, "IN")}
+                              className="h-8 text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            >
+                              <ArrowDownLeft className="h-3.5 w-3.5" />
+                              Collect
+                            </Button>
+                          )
+                        ) : ledger.totalPayable > 0 ? (
                           <Button 
                             size="sm"
                             onClick={() => openPaymentModal(ledger, "OUT")}
@@ -716,7 +788,7 @@ export function Credits() {
                             <ArrowUpRight className="h-3.5 w-3.5" />
                             Disburse
                           </Button>
-                        ) : (
+                        ) : ledger.totalReceivable > 0 ? (
                           <Button 
                             size="sm"
                             onClick={() => openPaymentModal(ledger, "IN")}
@@ -725,7 +797,7 @@ export function Credits() {
                             <ArrowDownLeft className="h-3.5 w-3.5" />
                             Collect
                           </Button>
-                        )}
+                        ) : null}
 
                         {/* Delete Entity Credits */}
                         <Button
@@ -1169,16 +1241,18 @@ export function Credits() {
                       <Pencil className="h-3.5 w-3.5" />
                       Edit Credit Limits
                     </Button>
-                    <Button 
-                      size="sm" 
-                      onClick={() => {
-                        setPassbookOpen(false);
-                        openPaymentModal(selectedLedger);
-                      }}
-                      className={selectedLedger.totalPayable > 0 ? "bg-rose-600 hover:bg-rose-700 text-white cursor-pointer" : "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"}
-                    >
-                      {selectedLedger.totalPayable > 0 ? "Disburse Payment" : "Collect Payment"}
-                    </Button>
+                    {(selectedLedger.totalPayable > 0 || selectedLedger.totalReceivable > 0) && (
+                      <Button 
+                        size="sm" 
+                        onClick={() => {
+                          setPassbookOpen(false);
+                          openPaymentModal(selectedLedger);
+                        }}
+                        className={selectedLedger.totalPayable > 0 ? "bg-rose-600 hover:bg-rose-700 text-white cursor-pointer" : "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"}
+                      >
+                        {selectedLedger.totalPayable > 0 ? "Disburse Payment" : "Collect Payment"}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </DialogHeader>

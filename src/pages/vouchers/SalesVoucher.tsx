@@ -17,97 +17,21 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, Layers, CheckCircle2, Pencil,
+  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, CheckCircle2, Pencil,
 } from "lucide-react";
-import type { Voucher, VoucherLine, Product, ProductVariant, BankAccount, BusinessEntity, VoucherTaxSplit, UnitOfMeasurement } from "@/lib/db/erp";
+import type { Voucher, VoucherLine, BankAccount, BusinessEntity, VoucherTaxSplit } from "@/lib/db/erp";
 import {
-  getSqftPerSheet, sqftToSqm, SQFT_TO_SQM,
-  formatVoucherReference, numberToIndianWords,
+  sqftToSqm, formatVoucherReference, numberToIndianWords,
   GST_STATES, getStateFromGstin, parseVoucherReference,
 } from "@/lib/db/erp";
 import {
   getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
   getBankAccounts, getVoucherWithLines, getBusinessEntities,
 } from "@/lib/db/accounting";
-import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
 import { getEntities } from "@/lib/db/queries";
 import type { Entity } from "@/lib/db/queries";
 
 export type RateUnit = string;
-
-// ---- Local line type for the form ----
-interface FormLine {
-  id: string;
-  product_id: string;
-  variant_id: string;
-  description: string;
-  quantity: number;          // Sheet / Pieces count (e.g. 150 NOS)
-  rate_unit: RateUnit;       // 'sqft' | 'sqm' | 'sheets'
-  quantity_sqft: number;     // Calculated sqft
-  quantity_sqm: number;      // Calculated sqm
-  rate: number;              // Rate per rate_unit
-  tax_percent: number;       // e.g. 18%
-  tax_amount: number;
-  line_total: number;
-}
-
-// Deduplicate products by name, preserving the product with configured variants
-function deduplicateProducts(prods: Product[], variants: ProductVariant[]): Product[] {
-  const map = new Map<string, Product>();
-  for (const p of prods) {
-    if (p.is_active === false) continue;
-    const key = p.name.trim().toLowerCase();
-    const existing = map.get(key);
-    if (!existing) {
-      map.set(key, p);
-    } else {
-      const existingVars = variants.filter((v) => v.product_id === existing.id).length;
-      const currentVars = variants.filter((v) => v.product_id === p.id).length;
-      if (currentVars > existingVars) {
-        map.set(key, p);
-      }
-    }
-  }
-  return Array.from(map.values());
-}
-
-function emptyLine(): FormLine {
-  return {
-    id: `line_${Date.now()}_${Math.random()}`,
-    product_id: "",
-    variant_id: "",
-    description: "",
-    quantity: 1,
-    rate_unit: "sqft",
-    quantity_sqft: 0,
-    quantity_sqm: 0,
-    rate: 0,
-    tax_percent: 18,
-    tax_amount: 0,
-    line_total: 0,
-  };
-}
-
-function recalcLine(line: FormLine, variants: ProductVariant[]): FormLine {
-  const variant = variants.find((v) => v.id === line.variant_id);
-  const sqft_per_sheet = variant?.sqft_per_sheet ?? getSqftPerSheet(variant?.size ?? "");
-  const quantity_sqft = Math.round(line.quantity * (sqft_per_sheet || 0) * 1000) / 1000;
-  const quantity_sqm = Math.round(quantity_sqft * SQFT_TO_SQM * 10000) / 10000;
-
-  // Billable quantity depends on rate_unit
-  let billableQty = line.quantity;
-  if (line.rate_unit === "sqft") {
-    billableQty = quantity_sqft;
-  } else if (line.rate_unit === "sqm") {
-    billableQty = quantity_sqm;
-  }
-
-  const baseAmount = Math.round(billableQty * line.rate * 100) / 100;
-  const tax_amount = Math.round(((baseAmount * line.tax_percent) / 100) * 100) / 100;
-  const line_total = Math.round((baseAmount + tax_amount) * 100) / 100;
-
-  return { ...line, quantity_sqft, quantity_sqm, tax_amount, line_total };
-}
 
 function paymentStatusBadge(status: string) {
   if (status === "paid")
@@ -129,6 +53,8 @@ export function SalesVoucher() {
   const [loading, setLoading] = useState(true);
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingBulk, setDeletingBulk] = useState(false);
 
   // Dialog state
   const [open, setOpen] = useState(false);
@@ -137,23 +63,22 @@ export function SalesVoucher() {
 
   // Form reference data
   const [entities, setEntities] = useState<Entity[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [allVariants, setAllVariants] = useState<ProductVariant[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [bizEntities, setBizEntities] = useState<BusinessEntity[]>([]);
-  const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
 
-  // Form fields
+  // Form fields (Final Amount Only)
   const [bizEntityId, setBizEntityId] = useState<string>("");
   const [customerId, setCustomerId] = useState<string>("");
   const [voucherNumber, setVoucherNumber] = useState<string>("");
   const [voucherDate, setVoucherDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [paymentMethod, setPaymentMethod] = useState<string>("cash");
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>("");
+  const [finalAmount, setFinalAmount] = useState<string>("");
+  const [taxPercent, setTaxPercent] = useState<string>("0");
+  const [billDescription, setBillDescription] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
   const [customReference, setCustomReference] = useState<string>("");
   const [paidAmount, setPaidAmount] = useState<number>(0);
-  const [lines, setLines] = useState<FormLine[]>([emptyLine()]);
 
   // Tax Split & Place of Supply
   const [placeOfSupplyCode, setPlaceOfSupplyCode] = useState<string>("32");
@@ -215,6 +140,9 @@ export function SalesVoucher() {
     setCustomerId("");
     setPaymentMethod("cash");
     setSelectedBankAccountId("");
+    setFinalAmount("");
+    setTaxPercent("0");
+    setBillDescription("");
     setNarration("");
     setCustomReference("");
     setPaidAmount(0);
@@ -239,29 +167,19 @@ export function SalesVoucher() {
     setShippingState("");
     setShippingStateCode("");
 
-    setLines([emptyLine()]);
     setVoucherDate(new Date().toISOString().split("T")[0]);
 
     // Inspect last saved invoice to generate next sequence safely without mutating DB
-    const [ents, prods, variants, banks, bEntities, num, uList] = await Promise.all([
+    const [ents, banks, bEntities, num] = await Promise.all([
       getEntities(),
-      getProducts(),
-      getProductVariants(),
       getBankAccounts(targetBizId || undefined),
       getBusinessEntities(),
       getNextVoucherNumber("SAL", targetBizId || undefined),
-      getUnitsOfMeasurement(),
     ]);
 
-    // Strictly deduplicate products by name, preserving the active product with configured variants
-    const cleanedProds = deduplicateProducts(prods, variants);
-
     setEntities(ents);
-    setProducts(cleanedProds);
-    setAllVariants(variants);
     setBankAccounts(banks);
     setBizEntities(bEntities);
-    setUnits(uList.filter((u) => u.is_active !== false));
 
     // Derive seller state
     const currentBiz = bEntities.find((b) => b.id === targetBizId);
@@ -294,23 +212,6 @@ export function SalesVoucher() {
       // If customer has not overridden supply place, default to seller state
       if (!customerId) setPlaceOfSupplyCode(sellerSt.code);
     }
-  };
-
-  // ---- Line helpers ----
-  const updateLine = (id: string, patch: Partial<FormLine>) => {
-    setLines((prev) =>
-      prev.map((l) => {
-        if (l.id !== id) return l;
-        const updated = { ...l, ...patch };
-        return recalcLine(updated, allVariants);
-      })
-    );
-  };
-
-  const addLine = () => setLines((prev) => [...prev, emptyLine()]);
-  const removeLine = (id: string) => {
-    if (lines.length <= 1) return;
-    setLines((prev) => prev.filter((l) => l.id !== id));
   };
 
   // Current Entities
@@ -352,19 +253,14 @@ export function SalesVoucher() {
     return found || sellerState;
   }, [shippingSameAsBuyer, shippingStateCode, shippingGstin, shippingState, placeOfSupplyCode, sellerState]);
 
-  // ---- Automated Tax Split & Round Off Calculation ----
-  const subtotal = lines.reduce((s, l) => {
-    let billableQty = l.quantity_sqft;
-    if (l.rate_unit === "sqm") billableQty = l.quantity_sqm;
-    else if (l.rate_unit === "sheets") billableQty = l.quantity;
-    return s + (billableQty * l.rate);
-  }, 0);
-
-  const taxTotal = lines.reduce((s, l) => s + l.tax_amount, 0);
+  // ---- Automated Tax Split & Round Off Calculation (Final Amount Only) ----
+  const enteredAmount = Math.max(0, parseFloat(finalAmount) || 0);
+  const avgTaxRate = Math.max(0, parseFloat(taxPercent) || 0);
+  const subtotal = Math.round(enteredAmount * 100) / 100;
+  const taxTotal = Math.round((subtotal * avgTaxRate) / 100 * 100) / 100;
 
   // Intra-State (CGST + SGST) vs Inter-State (IGST)
   const isInterState = sellerState.code !== placeOfSupply.code;
-  const avgTaxRate = subtotal > 0 ? Math.round((taxTotal / subtotal) * 100) : 18;
 
   const taxSplit: VoucherTaxSplit = useMemo(() => {
     if (isInterState) {
@@ -416,34 +312,27 @@ export function SalesVoucher() {
   const handleSave = async (andPrint: boolean = false) => {
     if (!bizEntityId) return alert("Please select a business entity.");
     if (!customerId) return alert("Please select a customer.");
-    if (lines.length === 0) return alert("Please add at least one line item.");
-    if (lines.some((l) => !l.product_id)) return alert("All line items must have a product selected.");
-    if (lines.some((l) => l.quantity <= 0)) return alert("Line item quantity must be greater than zero.");
+    if (enteredAmount <= 0) return alert("Please enter a valid Final Amount greater than zero.");
 
     setSaving(true);
     try {
-      const voucherLines: Omit<VoucherLine, "id" | "voucher_id">[] = lines.map((l, i) => {
-        const prod = products.find((p) => p.id === l.product_id);
-        const variant = allVariants.find((v) => v.id === l.variant_id);
-        const desc = l.description.trim() ||
-          (prod ? `${prod.name}${variant ? ` - ${variant.size || ""} ${variant.thickness ? variant.thickness + "mm" : ""}` : ""}` : null);
-
-        return {
-          line_no: i + 1,
-          product_id: l.product_id || null,
-          variant_id: l.variant_id || null,
-          description: desc,
-          unit: l.rate_unit,
-          quantity: l.quantity,
-          quantity_sqft: l.quantity_sqft,
-          rate: l.rate,
-          tax_percent: l.tax_percent,
-          tax_amount: l.tax_amount,
-          line_total: l.line_total,
+      const voucherLines: Omit<VoucherLine, "id" | "voucher_id">[] = [
+        {
+          line_no: 1,
+          product_id: null,
+          variant_id: null,
+          description: billDescription.trim() || narration.trim() || "Sales Invoice",
+          unit: null,
+          quantity: 1,
+          quantity_sqft: null,
+          rate: subtotal,
+          tax_percent: avgTaxRate,
+          tax_amount: taxTotal,
+          line_total: grandTotal,
           debit_account_id: null,
           credit_account_id: null,
-        };
-      });
+        },
+      ];
 
       const refString = formatVoucherReference({
         transport: {
@@ -553,25 +442,11 @@ export function SalesVoucher() {
         setShippingSameAsBuyer(true);
       }
 
-      const loadedLines: FormLine[] = (full.lines || []).map((l, idx) => {
-        const qtySqft = Number(l.quantity_sqft) || 0;
-        const unit = (l.unit || "sqft") as RateUnit;
-        return {
-          id: l.id || `line_${Date.now()}_${idx}`,
-          product_id: l.product_id || "",
-          variant_id: l.variant_id || "",
-          description: l.description || "",
-          quantity: Number(l.quantity) || 1,
-          rate_unit: unit,
-          quantity_sqft: qtySqft,
-          quantity_sqm: sqftToSqm(qtySqft),
-          rate: Number(l.rate) || 0,
-          tax_percent: Number(l.tax_percent) || 0,
-          tax_amount: Number(l.tax_amount) || 0,
-          line_total: Number(l.line_total) || 0,
-        };
-      });
-      setLines(loadedLines.length > 0 ? loadedLines : [emptyLine()]);
+      setFinalAmount(String(full.subtotal ?? full.total_amount ?? 0));
+      setTaxPercent(
+        full.subtotal > 0 ? String(Math.round((Number(full.tax_amount || 0) / Number(full.subtotal)) * 100)) : "0"
+      );
+      setBillDescription(full.lines?.[0]?.description || "");
       setOpen(true);
     } catch (err: any) {
       alert("Failed to load voucher for editing: " + (err?.message || String(err)));
@@ -689,6 +564,33 @@ export function SalesVoucher() {
           <p className="text-muted-foreground">Create and manage GST sales invoices with automated tax splitting.</p>
         </div>
         <div className="flex items-center gap-2">
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={deletingBulk}
+              onClick={async () => {
+                if (!confirm(`Permanently delete ${selectedIds.size} selected sales voucher(s)?`)) return;
+                setDeletingBulk(true);
+                try {
+                  for (const id of Array.from(selectedIds)) {
+                    await deleteVoucher(id);
+                  }
+                  setSelectedIds(new Set());
+                  triggerRefresh();
+                  await loadVouchers();
+                } catch (err: any) {
+                  alert("Error deleting vouchers: " + (err?.message || String(err)));
+                } finally {
+                  setDeletingBulk(false);
+                }
+              }}
+              className="gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4" />
+              {deletingBulk ? "Deleting..." : `Delete Selected (${selectedIds.size})`}
+            </Button>
+          )}
           <Button
             variant="outline"
             onClick={() => setRegisterPrintOpen(true)}
@@ -777,6 +679,16 @@ export function SalesVoucher() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <input
+                      type="checkbox"
+                      checked={vouchers.length > 0 && vouchers.every((v) => selectedIds.has(v.id))}
+                      onChange={(e) => {
+                        if (e.target.checked) setSelectedIds(new Set(vouchers.map((v) => v.id)));
+                        else setSelectedIds(new Set());
+                      }}
+                    />
+                  </TableHead>
                   <TableHead>Invoice No</TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Customer (Buyer)</TableHead>
@@ -796,6 +708,20 @@ export function SalesVoucher() {
                   const isInter = v.tax_split?.isInterState;
                   return (
                     <TableRow key={v.id}>
+                      <TableCell>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(v.id)}
+                          onChange={() => {
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(v.id)) next.delete(v.id);
+                              else next.add(v.id);
+                              return next;
+                            });
+                          }}
+                        />
+                      </TableCell>
                       <TableCell className="font-mono text-xs font-semibold">{v.voucher_number}</TableCell>
                       <TableCell className="text-xs">{v.voucher_date?.split("T")[0]}</TableCell>
                       <TableCell className="text-sm">
@@ -1202,182 +1128,41 @@ export function SalesVoucher() {
               )}
             </div>
 
-            {/* Line Items */}
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-primary" />
-                  <Label className="text-sm font-semibold">Line Items</Label>
-                </div>
-                <Button variant="outline" size="sm" onClick={addLine} className="h-7 text-xs gap-1">
-                  <PlusCircle className="h-3.5 w-3.5" /> Add Line
-                </Button>
+            {/* Final Amount Only Section */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-md border bg-muted/20">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Final Amount (₹) *</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Enter final invoice amount"
+                  value={finalAmount}
+                  onChange={(e) => setFinalAmount(e.target.value)}
+                  className="h-9 text-sm font-bold font-mono"
+                />
               </div>
-
-              <div className="rounded-md border overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-36">Product</TableHead>
-                      <TableHead className="w-36">Variant (Size & Thk)</TableHead>
-                      <TableHead className="w-20">Qty (Sheets)</TableHead>
-                      <TableHead className="w-28">Area (Sq.Ft / Sq.M)</TableHead>
-                      <TableHead className="w-28">Rate Unit</TableHead>
-                      <TableHead className="w-24">Rate (₹)</TableHead>
-                      <TableHead className="w-16">Tax %</TableHead>
-                      <TableHead className="w-24 text-right">Tax Amt</TableHead>
-                      <TableHead className="w-24 text-right">Line Total</TableHead>
-                      <TableHead className="w-8"></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {lines.map((line) => {
-                      const lineVariants = allVariants.filter((v) => v.product_id === line.product_id);
-                      return (
-                        <TableRow key={line.id}>
-                          {/* Product */}
-                          <TableCell className="p-1">
-                            <Select
-                              value={line.product_id}
-                              onValueChange={(val) => {
-                                const pObj = products.find((p) => p.id === val);
-                                updateLine(line.id, {
-                                  product_id: val,
-                                  variant_id: "",
-                                  rate_unit: pObj && pObj.category !== "plywood" ? (pObj.unit || "pieces") : "sqft",
-                                });
-                              }}
-                            >
-                              <SelectTrigger className="h-8 text-xs">
-                                <SelectValue placeholder="Product" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {products.map((p) => (
-                                  <SelectItem key={p.id} value={p.id}>
-                                    {p.name}{p.brand ? ` (${p.brand})` : ""}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </TableCell>
-
-                          {/* Variant */}
-                          <TableCell className="p-1">
-                            <Select
-                              value={line.variant_id}
-                              onValueChange={(val) => updateLine(line.id, { variant_id: val })}
-                              disabled={!line.product_id || lineVariants.length === 0}
-                            >
-                              <SelectTrigger className="h-8 text-xs">
-                                <SelectValue placeholder="Variant" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {lineVariants.map((v) => (
-                                  <SelectItem key={v.id} value={v.id}>
-                                    {v.size ?? ""} {v.thickness ? `${v.thickness}mm` : ""}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </TableCell>
-
-                          {/* Qty Sheets */}
-                          <TableCell className="p-1">
-                            <Input
-                              type="number"
-                              min={1}
-                              value={line.quantity}
-                              onChange={(e) => updateLine(line.id, { quantity: parseFloat(e.target.value) || 0 })}
-                              className="h-8 text-xs w-20"
-                            />
-                          </TableCell>
-
-                          {/* Area (sqft & sqm) */}
-                          <TableCell className="p-1 text-[11px] text-muted-foreground whitespace-nowrap">
-                            <div className="font-medium text-foreground">{line.quantity_sqft.toFixed(2)} sqft</div>
-                            <div className="text-[10px] text-muted-foreground">{line.quantity_sqm.toFixed(4)} sqm</div>
-                          </TableCell>
-
-                          {/* Rate Unit */}
-                          <TableCell className="p-1">
-                            <Select
-                              value={line.rate_unit}
-                              onValueChange={(val: RateUnit) => updateLine(line.id, { rate_unit: val })}
-                            >
-                              <SelectTrigger className="h-8 text-xs w-28 font-medium">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent searchable searchPlaceholder="Search unit...">
-                                <SelectItem value="sqft">per Sq.Ft</SelectItem>
-                                <SelectItem value="sqm">per Sq.M</SelectItem>
-                                <SelectItem value="sheets">per Sheet</SelectItem>
-                                {units
-                                  .filter((u) => !["sqft", "sqm", "sheets"].includes(u.abbreviation))
-                                  .map((u) => (
-                                    <SelectItem key={u.id} value={u.abbreviation}>
-                                      per {u.name} ({u.abbreviation})
-                                    </SelectItem>
-                                  ))}
-                                {line.rate_unit &&
-                                  !["sqft", "sqm", "sheets"].includes(line.rate_unit) &&
-                                  !units.some((u) => u.abbreviation === line.rate_unit) && (
-                                    <SelectItem value={line.rate_unit}>per {line.rate_unit}</SelectItem>
-                                  )}
-                              </SelectContent>
-                            </Select>
-                          </TableCell>
-
-                          {/* Rate */}
-                          <TableCell className="p-1">
-                            <Input
-                              type="number"
-                              min={0}
-                              step={0.01}
-                              value={line.rate}
-                              onChange={(e) => updateLine(line.id, { rate: parseFloat(e.target.value) || 0 })}
-                              className="h-8 text-xs w-24 font-mono"
-                            />
-                          </TableCell>
-
-                          {/* Tax % */}
-                          <TableCell className="p-1">
-                            <Input
-                              type="number"
-                              min={0}
-                              max={100}
-                              value={line.tax_percent}
-                              onChange={(e) => updateLine(line.id, { tax_percent: parseFloat(e.target.value) || 0 })}
-                              className="h-8 text-xs w-16"
-                            />
-                          </TableCell>
-
-                          {/* Tax Amount */}
-                          <TableCell className="p-1 text-xs text-right text-muted-foreground font-mono">
-                            {fmt(line.tax_amount)}
-                          </TableCell>
-
-                          {/* Line Total */}
-                          <TableCell className="p-1 text-xs text-right font-semibold font-mono">
-                            {fmt(line.line_total)}
-                          </TableCell>
-
-                          {/* Delete */}
-                          <TableCell className="p-1 text-center">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 w-7 p-0 text-rose-500"
-                              onClick={() => removeLine(line.id)}
-                              disabled={lines.length === 1}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
+              <div className="space-y-1">
+                <Label className="text-xs">GST / Tax % (Optional)</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="28"
+                  step="0.5"
+                  placeholder="0"
+                  value={taxPercent}
+                  onChange={(e) => setTaxPercent(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Bill Description (Optional)</Label>
+                <Input
+                  placeholder="e.g. Plywood / Timber supply"
+                  value={billDescription}
+                  onChange={(e) => setBillDescription(e.target.value)}
+                  className="h-9 text-xs"
+                />
               </div>
             </div>
 

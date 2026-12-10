@@ -34,10 +34,8 @@ import {
 } from "lucide-react";
 import { useStore } from "@/store";
 import {
-  getTransactions,
   Transaction,
-  getCompanyOpeningBalance,
-  calculateCompanyCurrentBalance,
+  getCompanyLiveCashBalance,
   setCompanyDesiredCurrentBalance,
   addFundsToCompanyBalance,
 } from "@/lib/db/queries";
@@ -68,8 +66,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
   const [saving, setSaving] = useState(false);
   const [entities, setEntities] = useState<BusinessEntity[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [targetEntityId, setTargetEntityId] = useState<string>("ALL");
-  const [openingBalance, setOpeningBalance] = useState<number>(0);
+  const [cashVouchers, setCashVouchers] = useState<any[]>([]);
+  const [cashSalaries, setCashSalaries] = useState<any[]>([]);
+  const [cashStats, setCashStats] = useState({ currentBalance: 0, totalCashIn: 0, totalCashOut: 0 });
+  const [targetEntityId, setTargetEntityId] = useState<string>("");
 
   // Bank accounts state
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
@@ -88,27 +88,37 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
 
   useEffect(() => {
     if (isOpen) {
-      setTargetEntityId(selectedEntityId || "ALL");
+      setTargetEntityId(selectedEntityId || "");
       setAmountInput("");
       setFeedback(null);
     }
   }, [isOpen, selectedEntityId]);
 
-  // Load companies, transactions, and bank accounts
+  // Load companies, live cash stats, and bank accounts
   useEffect(() => {
     if (!isOpen) return;
     setLoading(true);
 
     Promise.all([
       getBusinessEntities(),
-      getTransactions(),
-      getCompanyOpeningBalance(targetEntityId === "ALL" ? null : targetEntityId),
-      getBankAccounts(targetEntityId === "ALL" ? undefined : targetEntityId),
+      getCompanyLiveCashBalance(targetEntityId || null),
+      getBankAccounts(targetEntityId || undefined),
     ])
-      .then(([entList, txnList, opBal, bList]) => {
-        setEntities(entList);
-        setTransactions(txnList);
-        setOpeningBalance(opBal);
+      .then(([entList, liveCash, bList]) => {
+        const activeEnts = entList.filter((e) => e.is_active !== false);
+        setEntities(activeEnts);
+        if (!targetEntityId && activeEnts.length > 0) {
+          setTargetEntityId(activeEnts[0].id);
+          setSelectedEntityId(activeEnts[0].id);
+        }
+        setTransactions(liveCash.transactions);
+        setCashVouchers(liveCash.vouchers);
+        setCashSalaries(liveCash.salaryRecords);
+        setCashStats({
+          currentBalance: liveCash.currentBalance,
+          totalCashIn: liveCash.totalCashIn,
+          totalCashOut: liveCash.totalCashOut,
+        });
         setBankAccounts(bList);
         if (bList.length > 0 && (!targetBankId || !bList.some((b) => b.id === targetBankId))) {
           setTargetBankId(bList[0].id);
@@ -126,16 +136,9 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       .catch(console.error);
   }, [isOpen, targetBankId, refreshTrigger]);
 
-  const balanceStats = useMemo(() => {
-    return calculateCompanyCurrentBalance(
-      transactions,
-      openingBalance,
-      targetEntityId === "ALL" ? null : targetEntityId
-    );
-  }, [transactions, openingBalance, targetEntityId]);
+  const balanceStats = cashStats;
 
   const activeCompanyName = useMemo(() => {
-    if (targetEntityId === "ALL") return "All Companies / Global";
     return entities.find((e) => e.id === targetEntityId)?.name || "Selected Company";
   }, [entities, targetEntityId]);
 
@@ -148,7 +151,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
     setTargetEntityId(val);
     setAmountInput("");
     setFeedback(null);
-    if (val !== "ALL") {
+    if (val) {
       setSelectedEntityId(val);
     }
   };
@@ -166,9 +169,9 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
 
     try {
       if (balanceScope === "CASH") {
-        const compId = targetEntityId === "ALL" ? null : targetEntityId;
+        const compId = targetEntityId || null;
         if (mode === "SET_CURRENT") {
-          await setCompanyDesiredCurrentBalance(val, transactions, compId);
+          await setCompanyDesiredCurrentBalance(val, transactions, compId, cashVouchers, cashSalaries);
           setFeedback({
             type: "success",
             text: `Cash in Hand for ${activeCompanyName} updated to ₹${val.toLocaleString()}!`,
@@ -185,8 +188,12 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             text: `Added ₹${val.toLocaleString()} to Cash in Hand (${activeCompanyName})!`,
           });
         }
-        const refreshedOp = await getCompanyOpeningBalance(compId);
-        setOpeningBalance(refreshedOp);
+        const refreshed = await getCompanyLiveCashBalance(compId);
+        setCashStats({
+          currentBalance: refreshed.currentBalance,
+          totalCashIn: refreshed.totalCashIn,
+          totalCashOut: refreshed.totalCashOut,
+        });
       } else {
         if (!targetBankId || !activeBank) {
           setFeedback({ type: "error", text: "Please select a bank account first." });
@@ -309,9 +316,6 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                       <SelectValue placeholder="Choose company" />
                     </SelectTrigger>
                     <SelectContent className="bg-zinc-900 border-zinc-800 text-xs">
-                      <SelectItem value="ALL" className="font-semibold text-emerald-400">
-                        All Companies (Consolidated Cash)
-                      </SelectItem>
                       {entities.map((e) => (
                         <SelectItem key={e.id} value={e.id}>
                           {e.name} {e.entity_type === "branch" ? "(Branch)" : "(Company)"}
@@ -489,10 +493,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               <p className="text-[11px] text-zinc-400 leading-relaxed">
                 {balanceScope === "CASH"
                   ? mode === "SET_CURRENT"
-                    ? "Directly sets physical Cash in Hand to match actual cash available."
-                    : "Adds physical cash capital directly to Cash in Hand."
+                    ? "Directly sets physical Cash in Hand to match actual cash available (does not affect Net Profit)."
+                    : "Adds physical cash capital directly to Cash in Hand (does not update Net Profit)."
                   : mode === "SET_CURRENT"
-                  ? "Directly sets the selected bank account's available balance without affecting Cash in Hand."
+                  ? "Directly sets the selected bank account's available balance (supports negative OD balances) without affecting Cash in Hand."
                   : "Adds funds directly to the selected bank account without affecting Cash in Hand."}
               </p>
             </div>
