@@ -31,7 +31,9 @@ import {
   ArrowUpRight,
   CheckCircle2,
   AlertCircle,
+  History,
 } from "lucide-react";
+import { getErpSettings, saveErpSetting } from "@/lib/db/inventory";
 import { useStore } from "@/store";
 import {
   Transaction,
@@ -48,6 +50,17 @@ import {
 } from "@/lib/db/accounting";
 import type { BusinessEntity, BankAccount } from "@/lib/db/erp";
 import { IosSpinner } from "@/components/ui/IosSpinner";
+
+interface BalanceLogEntry {
+  id: string;
+  timestamp: string;
+  scope: "CASH" | "BANK";
+  targetName: string;
+  action: "SET" | "ADD";
+  amount: number;
+  previousBalance: number;
+  newBalance: number;
+}
 
 interface CurrentBalanceModalProps {
   isOpen: boolean;
@@ -85,6 +98,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
   const [mode, setMode] = useState<"SET_CURRENT" | "ADD_FUNDS">("SET_CURRENT");
   const [amountInput, setAmountInput] = useState<string>("");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [balanceLogs, setBalanceLogs] = useState<BalanceLogEntry[]>([]);
+  const [showLogs, setShowLogs] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -103,8 +118,15 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       getBusinessEntities(),
       getCompanyLiveCashBalance(targetEntityId || null),
       getBankAccounts(targetEntityId || undefined),
+      getErpSettings(),
     ])
-      .then(([entList, liveCash, bList]) => {
+      .then(([entList, liveCash, bList, settings]) => {
+        try {
+          const parsedLogs = settings.balance_adjustment_logs ? JSON.parse(settings.balance_adjustment_logs) : [];
+          if (Array.isArray(parsedLogs)) setBalanceLogs(parsedLogs);
+        } catch {
+          setBalanceLogs([]);
+        }
         const activeEnts = entList.filter((e) => e.is_active !== false);
         setEntities(activeEnts);
         if (!targetEntityId && activeEnts.length > 0) {
@@ -168,14 +190,26 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
     setFeedback(null);
 
     try {
+      let logEntry: BalanceLogEntry | null = null;
       if (balanceScope === "CASH") {
         const compId = targetEntityId || null;
+        const prevBal = cashStats.currentBalance;
         if (mode === "SET_CURRENT") {
           await setCompanyDesiredCurrentBalance(val, transactions, compId, cashVouchers, cashSalaries);
           setFeedback({
             type: "success",
             text: `Cash in Hand for ${activeCompanyName} updated to ₹${val.toLocaleString()}!`,
           });
+          logEntry = {
+            id: `blog_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            scope: "CASH",
+            targetName: activeCompanyName,
+            action: "SET",
+            amount: val,
+            previousBalance: prevBal,
+            newBalance: val,
+          };
         } else {
           if (val <= 0) {
             setFeedback({ type: "error", text: "Amount to add must be greater than zero." });
@@ -187,6 +221,16 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             type: "success",
             text: `Added ₹${val.toLocaleString()} to Cash in Hand (${activeCompanyName})!`,
           });
+          logEntry = {
+            id: `blog_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            scope: "CASH",
+            targetName: activeCompanyName,
+            action: "ADD",
+            amount: val,
+            previousBalance: prevBal,
+            newBalance: Math.round((prevBal + val) * 100) / 100,
+          };
         }
         const refreshed = await getCompanyLiveCashBalance(compId);
         setCashStats({
@@ -200,12 +244,23 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           setSaving(false);
           return;
         }
+        const prevBal = bankBreakdown.currentBalance;
         if (mode === "SET_CURRENT") {
           const updated = await setBankAccountDesiredCurrentBalance(targetBankId, val);
           setFeedback({
             type: "success",
             text: `${activeBank.bank_name} balance set to ₹${updated.toLocaleString()}!`,
           });
+          logEntry = {
+            id: `blog_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            scope: "BANK",
+            targetName: `${activeBank.bank_name} (${activeBank.account_no})`,
+            action: "SET",
+            amount: val,
+            previousBalance: prevBal,
+            newBalance: updated,
+          };
         } else {
           if (val <= 0) {
             setFeedback({ type: "error", text: "Amount to add must be greater than zero." });
@@ -217,8 +272,28 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             type: "success",
             text: `Added ₹${val.toLocaleString()} to ${activeBank.bank_name} (New Bal: ₹${updated.toLocaleString()})!`,
           });
+          logEntry = {
+            id: `blog_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            scope: "BANK",
+            targetName: `${activeBank.bank_name} (${activeBank.account_no})`,
+            action: "ADD",
+            amount: val,
+            previousBalance: prevBal,
+            newBalance: updated,
+          };
         }
         setBankBreakdown(await getBankAccountBalanceBreakdown(targetBankId));
+      }
+
+      if (logEntry) {
+        const nextLogs = [logEntry, ...balanceLogs].slice(0, 100);
+        setBalanceLogs(nextLogs);
+        try {
+          await saveErpSetting("balance_adjustment_logs", JSON.stringify(nextLogs));
+        } catch (logErr) {
+          console.warn("Could not persist balance adjustment log:", logErr);
+        }
       }
 
       triggerRefresh();
@@ -261,11 +336,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               setAmountInput("");
               setFeedback(null);
             }}
-            className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-              balanceScope === "CASH"
-                ? "bg-emerald-600 text-white shadow-sm font-semibold"
-                : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
-            }`}
+            className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${balanceScope === "CASH"
+              ? "bg-emerald-600 text-white shadow-sm font-semibold"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
+              }`}
           >
             <Wallet className="h-3.5 w-3.5" />
             Cash in Hand
@@ -277,11 +351,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               setAmountInput("");
               setFeedback(null);
             }}
-            className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-              balanceScope === "BANK"
-                ? "bg-blue-600 text-white shadow-sm font-semibold"
-                : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
-            }`}
+            className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${balanceScope === "BANK"
+              ? "bg-blue-600 text-white shadow-sm font-semibold"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
+              }`}
           >
             <Landmark className="h-3.5 w-3.5" />
             Bank Balances ({bankAccounts.length})
@@ -334,9 +407,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     </span>
                   </div>
                   <div
-                    className={`text-3xl font-black tracking-tight font-mono ${
-                      balanceStats.currentBalance >= 0 ? "text-emerald-400" : "text-rose-400"
-                    }`}
+                    className={`text-3xl font-black tracking-tight font-mono ${balanceStats.currentBalance >= 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
                   >
                     ₹{balanceStats.currentBalance.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </div>
@@ -401,9 +473,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     </span>
                   </div>
                   <div
-                    className={`text-3xl font-black tracking-tight font-mono ${
-                      bankBreakdown.currentBalance >= 0 ? "text-blue-400" : "text-rose-400"
-                    }`}
+                    className={`text-3xl font-black tracking-tight font-mono ${bankBreakdown.currentBalance >= 0 ? "text-blue-400" : "text-rose-400"
+                      }`}
                   >
                     ₹{bankBreakdown.currentBalance.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </div>
@@ -440,11 +511,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     setMode("SET_CURRENT");
                     setFeedback(null);
                   }}
-                  className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    mode === "SET_CURRENT"
-                      ? "bg-emerald-600 text-white shadow-sm font-semibold"
-                      : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
-                  }`}
+                  className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${mode === "SET_CURRENT"
+                    ? "bg-emerald-600 text-white shadow-sm font-semibold"
+                    : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
+                    }`}
                 >
                   Set Current Balance
                 </button>
@@ -454,11 +524,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     setMode("ADD_FUNDS");
                     setFeedback(null);
                   }}
-                  className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    mode === "ADD_FUNDS"
-                      ? "bg-emerald-600 text-white shadow-sm font-semibold"
-                      : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
-                  }`}
+                  className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${mode === "ADD_FUNDS"
+                    ? "bg-emerald-600 text-white shadow-sm font-semibold"
+                    : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40"
+                    }`}
                 >
                   Add Balance
                 </button>
@@ -496,18 +565,17 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     ? "Directly sets physical Cash in Hand to match actual cash available (does not affect Net Profit)."
                     : "Adds physical cash capital directly to Cash in Hand (does not update Net Profit)."
                   : mode === "SET_CURRENT"
-                  ? "Directly sets the selected bank account's available balance (supports negative OD balances) without affecting Cash in Hand."
-                  : "Adds funds directly to the selected bank account without affecting Cash in Hand."}
+                    ? "Directly sets the selected bank account's available balance (supports negative OD balances) without affecting Cash in Hand."
+                    : "Adds funds directly to the selected bank account without affecting Cash in Hand."}
               </p>
             </div>
 
             {feedback && (
               <div
-                className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                  feedback.type === "success"
-                    ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-400"
-                    : "bg-rose-500/10 border border-rose-500/20 text-rose-400"
-                }`}
+                className={`p-3 rounded-xl text-xs flex items-center gap-2 ${feedback.type === "success"
+                  ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-400"
+                  : "bg-rose-500/10 border border-rose-500/20 text-rose-400"
+                  }`}
               >
                 {feedback.type === "success" ? (
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -519,14 +587,25 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             )}
 
             <DialogFooter className="pt-2 flex items-center justify-between sm:justify-between gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onClose}
-                className="h-10 text-xs border-zinc-700 hover:bg-zinc-800 text-zinc-300"
-              >
-                Close
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onClose}
+                  className="h-10 text-xs border-zinc-700 hover:bg-zinc-800 text-zinc-300"
+                >
+                  Close
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setShowLogs((v) => !v)}
+                  className="h-10 text-xs text-zinc-400 hover:text-zinc-100 gap-1.5 cursor-pointer"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  {showLogs ? "Hide Logs" : `Balance Logs (${balanceLogs.length})`}
+                </Button>
+              </div>
               <Button
                 type="submit"
                 disabled={saving || !amountInput}
@@ -544,6 +623,61 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                 )}
               </Button>
             </DialogFooter>
+
+            {showLogs && (
+              <div className="mt-2 pt-3 border-t border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                    <History className="h-3.5 w-3.5 text-emerald-400" />
+                    Cash &amp; Bank Balance Update Logs (Not in Transactions)
+                  </span>
+                  <span>{balanceLogs.length} entries</span>
+                </div>
+                {balanceLogs.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-3 text-center">
+                    No balance updates logged yet.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {balanceLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                log.scope === "CASH"
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : "bg-blue-500/15 text-blue-400"
+                              }`}
+                            >
+                              {log.scope}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[9px] font-mono">
+                              {log.action === "SET" ? "SET BAL" : "+ ADD"}
+                            </span>
+                            <span className="truncate">{log.targetName}</span>
+                          </div>
+                          <div className="text-[10px] text-zinc-500 mt-0.5">
+                            {new Date(log.timestamp).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono">
+                          <div className="font-bold text-emerald-400">
+                            {log.action === "ADD" ? "+" : ""}₹{Number(log.amount).toLocaleString("en-IN")}
+                          </div>
+                          <div className="text-[10px] text-zinc-500">
+                            ₹{Number(log.previousBalance).toLocaleString("en-IN")} → ₹{Number(log.newBalance).toLocaleString("en-IN")}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </form>
         )}
       </DialogContent>
