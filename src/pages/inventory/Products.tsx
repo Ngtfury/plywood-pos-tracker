@@ -23,6 +23,7 @@ import {
   INVENTORY_CATEGORIES,
   PLYWOOD_SIZES,
   PLYWOOD_THICKNESSES,
+  PLYWOOD_GLUE_SPECS,
 } from "@/lib/db/erp";
 import {
   getProducts,
@@ -337,6 +338,85 @@ export function Products() {
     }
   };
 
+  const [seedingPresets, setSeedingPresets] = useState(false);
+
+  const handleSetupGlueAndFilmCatalog = async () => {
+    setSeedingPresets(true);
+    try {
+      const existingNames = new Set(products.map((p) => p.name.trim().toLowerCase()));
+      const ensureProd = async (p: Partial<Product>) => {
+        if (existingNames.has((p.name || "").trim().toLowerCase())) return null;
+        return await upsertProduct(p);
+      };
+
+      await ensureProd({
+        name: "PF Glue (Phenol Formaldehyde)",
+        category: "gum_resin",
+        unit: "kg",
+        sku: "GLUE-PF",
+        grade: "PF",
+        description: "Phenol Formaldehyde WBP Resin Glue",
+        is_active: true,
+      });
+      await ensureProd({
+        name: "MUF Glue (Melamine Urea Formaldehyde)",
+        category: "gum_resin",
+        unit: "kg",
+        sku: "GLUE-MUF",
+        grade: "MUF",
+        description: "Melamine Urea Formaldehyde Resin Glue",
+        is_active: true,
+      });
+      await ensureProd({
+        name: "Phenolic Film (2-Face)",
+        category: "other_veneer",
+        unit: "pieces",
+        sku: "FILM-2F",
+        grade: "Film",
+        description: "Shuttering plywood film sheet (2 faces per board)",
+        is_active: true,
+      });
+      await ensureProd({
+        name: "Face Veneer (2-Face)",
+        category: "face_veneer",
+        unit: "pieces",
+        sku: "FACE-2F",
+        grade: "2-Face",
+        description: "Standard 2-face veneer sheets (2 pieces per board)",
+        is_active: true,
+      });
+
+      for (const spec of PLYWOOD_GLUE_SPECS) {
+        const pid = await ensureProd({
+          name: `Plywood ${spec.label}`,
+          category: "plywood",
+          unit: "sheets",
+          sku: `PLY-${spec.shortCode.replace(/\s+/g, "-")}`,
+          grade: `${spec.lines} Line (${spec.gramsPerLine}g×${spec.lines} = ${spec.totalGlueKgPerSheet}kg)`,
+          description: `${spec.weightKg} kg • ${spec.thicknessMm}mm • ${spec.lines} Glue Lines`,
+          is_active: true,
+        });
+        if (pid) {
+          await upsertProductVariant({
+            product_id: pid,
+            size: "8x4",
+            thickness: spec.thicknessMm,
+            sqft_per_sheet: 32,
+            unit: "sheets",
+            grade: `${spec.lines} Line`,
+            is_active: true,
+          });
+        }
+      }
+      triggerRefresh();
+      alert("Standard PF/MUF Glue, 2-Face Veneer, Film, and 6 Plywood Line Specs added!");
+    } catch (err: any) {
+      alert("Error setting up presets: " + (err?.message || err));
+    } finally {
+      setSeedingPresets(false);
+    }
+  };
+
   const productVariantsMap = useMemo(() => {
     const map = new Map<string, ProductVariant[]>();
     for (const v of variants) {
@@ -384,12 +464,24 @@ export function Products() {
             Maintain catalog of plywood grades, timber, face veneer, resin, pricing models, and dimensional sizes.
           </p>
         </div>
-        <Button
-          onClick={openAddProductModal}
-          className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-        >
-          <PlusCircle className="h-4 w-4 mr-2" /> Add Product
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={seedingPresets}
+            onClick={handleSetupGlueAndFilmCatalog}
+            className="cursor-pointer border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+          >
+            <Sparkles className="h-4 w-4 mr-2" />
+            {seedingPresets ? "Adding Specs..." : "Setup Glue (PF/MUF), Film & Weight Specs"}
+          </Button>
+          <Button
+            onClick={openAddProductModal}
+            className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+          >
+            <PlusCircle className="h-4 w-4 mr-2" /> Add Product
+          </Button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}

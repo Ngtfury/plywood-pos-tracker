@@ -213,9 +213,22 @@ export interface VoucherTaxSplit {
   placeOfSupplyName: string;
 }
 
+export interface VoucherEInvoiceInfo {
+  irn?: string;
+  ackNo?: string;
+  ackDate?: string;
+  termsOfDelivery?: string;
+  companyPan?: string;
+  hsnCode?: string;
+}
+
 export interface VoucherMetadata {
+  saleType?: 'normal' | 'local';
+  targetEntityId?: string;
+  targetEntityName?: string;
   transport?: VoucherTransportInfo;
   shipping?: VoucherShippingInfo;
+  eInvoice?: VoucherEInvoiceInfo;
   customRef?: string;
   roundOff?: number;
   taxSplit?: VoucherTaxSplit;
@@ -584,11 +597,34 @@ export function sqftToSqm(sqft: number): number {
   return Math.round(sqft * SQFT_TO_SQM * 10000) / 10000;
 }
 
+export const GLUE_TYPES = ['PF', 'MUF'] as const;
+export type GlueType = (typeof GLUE_TYPES)[number];
+
+export interface PlywoodGlueSpec {
+  id: string;
+  label: string;
+  shortCode: string;
+  weightKg: number;
+  lines: number;
+  gramsPerLine: number;
+  totalGlueKgPerSheet: number;
+  thicknessMm: number;
+}
+
+export const PLYWOOD_GLUE_SPECS: PlywoodGlueSpec[] = [
+  { id: '30kg_5line',      label: '30 kg — 5 Line (950g × 5)',       shortCode: '30KG',      weightKg: 30, lines: 5, gramsPerLine: 950, totalGlueKgPerSheet: 4.75, thicknessMm: 12 },
+  { id: '34kg_5line',      label: '34 kg — 5 Line (950g × 5)',       shortCode: '34KG',      weightKg: 34, lines: 5, gramsPerLine: 950, totalGlueKgPerSheet: 4.75, thicknessMm: 12 },
+  { id: '38kg_6line',      label: '38 kg — 6 Line (950g × 6)',       shortCode: '38KG',      weightKg: 38, lines: 6, gramsPerLine: 950, totalGlueKgPerSheet: 5.70, thicknessMm: 15 },
+  { id: '45kg_16mm_7line', label: '45 kg 16 mm — 7 Line (950g × 7)', shortCode: '45KG 16MM', weightKg: 45, lines: 7, gramsPerLine: 950, totalGlueKgPerSheet: 6.65, thicknessMm: 16 },
+  { id: '45kg_18mm_7line', label: '45 kg 18 mm — 7 Line (950g × 7)', shortCode: '45KG 18MM', weightKg: 45, lines: 7, gramsPerLine: 950, totalGlueKgPerSheet: 6.65, thicknessMm: 18 },
+  { id: '50kg_7line',      label: '50 kg — 7 Line (950g × 7)',       shortCode: '50KG',      weightKg: 50, lines: 7, gramsPerLine: 950, totalGlueKgPerSheet: 6.65, thicknessMm: 19 },
+];
+
 export const INVENTORY_CATEGORIES = [
   { value: 'plywood',       label: 'Plywood' },
-  { value: 'wood',          label: 'Wood' },
-  { value: 'face_veneer',   label: 'Face Veneer' },
-  { value: 'other_veneer',  label: 'Other Veneer' },
-  { value: 'gum_resin',     label: 'Gum / Resin' },
+  { value: 'wood',          label: 'Wood / Timber' },
+  { value: 'face_veneer',   label: 'Face Veneer (2 Face)' },
+  { value: 'other_veneer',  label: 'Core Veneer / Film' },
+  { value: 'gum_resin',     label: 'Glue / Resin (PF & MUF)' },
   { value: 'other',         label: 'Other' },
 ];

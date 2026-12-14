@@ -20,7 +20,7 @@ import {
   Factory, PlusCircle, AlertCircle, Layers, Calendar, Ban, CheckCircle2, Trash2
 } from "lucide-react";
 import type { ProductionEntry, Product, ProductVariant, StockBalance } from "@/lib/db/erp";
-import { getSqftPerSheet } from "@/lib/db/erp";
+import { getSqftPerSheet, PLYWOOD_GLUE_SPECS, GLUE_TYPES } from "@/lib/db/erp";
 import {
   getProductionEntries,
   postProductionEntry,
@@ -32,7 +32,9 @@ import {
   getProductVariants,
   getStockBalances,
   getErpSettings,
+  postStockMovement,
 } from "@/lib/db/inventory";
+import { LabourChargeSheet } from "@/components/erp/LabourChargeSheet";
 
 export function Production() {
   const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
@@ -40,9 +42,12 @@ export function Production() {
   const triggerRefresh = useStore((s) => s.triggerRefresh);
 
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<"BATCHES" | "LABOUR">("BATCHES");
   const [entries, setEntries] = useState<ProductionEntry[]>([]);
   const [plywoodProducts, setPlywoodProducts] = useState<Product[]>([]);
   const [faceVeneerProducts, setFaceVeneerProducts] = useState<Product[]>([]);
+  const [glueProducts, setGlueProducts] = useState<Product[]>([]);
+  const [filmProducts, setFilmProducts] = useState<Product[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
   const [defaultRatio, setDefaultRatio] = useState<number>(2);
@@ -54,6 +59,12 @@ export function Production() {
 
   // Form Fields
   const [prodDate, setProdDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [pressBank, setPressBank] = useState<string>("MYNA DAY");
+  const [clusterName, setClusterName] = useState<string>("Cluster A");
+  const [glueSpecId, setGlueSpecId] = useState<string>(PLYWOOD_GLUE_SPECS[0].id);
+  const [glueType, setGlueType] = useState<string>("PF");
+  const [selectedGlueId, setSelectedGlueId] = useState<string>("none");
+  const [selectedFilmId, setSelectedFilmId] = useState<string>("none");
   const [selectedPlywoodId, setSelectedPlywoodId] = useState("");
   const [selectedVariantId, setSelectedVariantId] = useState("");
   const [sheetsProduced, setSheetsProduced] = useState<string>("");
@@ -67,14 +78,18 @@ export function Production() {
       getProductionEntries({ businessEntityId: selectedEntityId || undefined }),
       getProducts("plywood"),
       getProducts("face_veneer"),
+      getProducts("gum_resin"),
+      getProducts("other_veneer"),
       getProductVariants(),
       getStockBalances(selectedEntityId || undefined),
       getErpSettings(),
     ])
-      .then(([pEntries, plyList, venList, varList, stockList, settings]) => {
+      .then(([pEntries, plyList, venList, glueList, filmList, varList, stockList, settings]) => {
         setEntries(pEntries);
         setPlywoodProducts(plyList);
         setFaceVeneerProducts(venList);
+        setGlueProducts(glueList);
+        setFilmProducts(filmList);
         setVariants(varList);
         setStockBalances(stockList);
         if (settings.face_veneer_ratio) {
@@ -131,11 +146,17 @@ export function Production() {
       return;
     }
     setProdDate(new Date().toISOString().split("T")[0]);
+    setPressBank("MYNA DAY");
+    setClusterName("Cluster A");
+    setGlueSpecId(PLYWOOD_GLUE_SPECS[0].id);
+    setGlueType("PF");
+    setSelectedGlueId(glueProducts[0]?.id || "none");
+    setSelectedFilmId("none");
     setSelectedPlywoodId(plywoodProducts[0]?.id || "");
     setSelectedVariantId("");
     setSheetsProduced("");
     setSelectedVeneerId(faceVeneerProducts[0]?.id || "");
-    setRatio(defaultRatio);
+    setRatio(defaultRatio || 2);
     setNotes("");
     setErrorMessage(null);
     setDialogOpen(true);
@@ -170,8 +191,14 @@ export function Production() {
     setSubmitting(true);
     setErrorMessage(null);
 
+    const specObj = PLYWOOD_GLUE_SPECS.find((s) => s.id === glueSpecId);
+    const glueKg = specObj ? Math.round(sheets * specObj.totalGlueKgPerSheet * 100) / 100 : 0;
+    const filmPcs = selectedFilmId !== "none" ? Math.round(sheets * 2) : 0;
+    const batchMeta = `[Bank: ${pressBank} | Cluster: ${clusterName} | Spec: ${specObj?.shortCode || ""} (${glueType} ${glueKg}kg)${filmPcs > 0 ? ` | Film: ${filmPcs}pcs` : ""}]`;
+    const combinedNotes = notes.trim() ? `${batchMeta} ${notes.trim()}` : batchMeta;
+
     try {
-      await postProductionEntry({
+      const prodEntryId = await postProductionEntry({
         business_entity_id: selectedEntityId,
         production_date: prodDate + "T12:00:00Z",
         plywood_product_id: selectedPlywoodId,
@@ -181,8 +208,44 @@ export function Production() {
         face_veneer_product_id: selectedVeneerId,
         face_veneer_ratio: ratio,
         face_veneer_consumed: calculatedVeneerPieces,
-        notes: notes.trim() || null,
+        notes: combinedNotes,
       });
+
+      // Deduct Glue (PF / MUF) & Film (2 faces) if selected and in stock
+      if (selectedGlueId !== "none" && glueKg > 0) {
+        try {
+          await postStockMovement({
+            business_entity_id: selectedEntityId,
+            product_id: selectedGlueId,
+            variant_id: null,
+            movement_type: "production_consume",
+            qty_other: glueKg,
+            reference_id: prodEntryId,
+            reference_type: "production",
+            narration: `${glueType} Glue (${specObj?.label}) for ${sheets} sheets`,
+            movement_date: prodDate + "T12:00:00Z",
+          });
+        } catch (gErr) {
+          console.warn("Glue stock deduction skipped (insufficient/uninitialized):", gErr);
+        }
+      }
+      if (selectedFilmId !== "none" && filmPcs > 0) {
+        try {
+          await postStockMovement({
+            business_entity_id: selectedEntityId,
+            product_id: selectedFilmId,
+            variant_id: null,
+            movement_type: "production_consume",
+            qty_pieces: filmPcs,
+            reference_id: prodEntryId,
+            reference_type: "production",
+            narration: `Film 2-face (${filmPcs} pcs) for ${sheets} sheets`,
+            movement_date: prodDate + "T12:00:00Z",
+          });
+        } catch (fErr) {
+          console.warn("Film stock deduction skipped (insufficient/uninitialized):", fErr);
+        }
+      }
 
       triggerRefresh();
       setDialogOpen(false);
@@ -261,11 +324,38 @@ export function Production() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <BusinessEntitySelector />
-          <Button onClick={handleOpenNewEntry} className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
-            <PlusCircle className="h-4 w-4 mr-2" /> New Production Batch
-          </Button>
+          <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-lg border">
+            <Button
+              type="button"
+              size="sm"
+              variant={activeTab === "BATCHES" ? "default" : "ghost"}
+              onClick={() => setActiveTab("BATCHES")}
+              className="h-8 text-xs cursor-pointer"
+            >
+              Daily Production
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={activeTab === "LABOUR" ? "default" : "ghost"}
+              onClick={() => setActiveTab("LABOUR")}
+              className="h-8 text-xs cursor-pointer"
+            >
+              Labour Charge Sheet
+            </Button>
+          </div>
+          {activeTab === "BATCHES" && (
+            <Button onClick={handleOpenNewEntry} className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
+              <PlusCircle className="h-4 w-4 mr-2" /> New Production Batch
+            </Button>
+          )}
         </div>
       </div>
+
+      {activeTab === "LABOUR" ? (
+        <LabourChargeSheet />
+      ) : (
+        <>
 
       {/* Overview Metric Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -411,6 +501,8 @@ export function Production() {
           </Table>
         </CardContent>
       </Card>
+        </>
+      )}
 
       {/* Production Entry Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -569,6 +661,88 @@ export function Production() {
                       </Badge>
                     )}
                   </div>
+                </div>
+              </div>
+
+              {/* Press / Bank, Cluster, Glue Spec & Film */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-lg border bg-muted/20">
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Press / Bank *</Label>
+                  <Select value={pressBank} onValueChange={setPressBank}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="MYNA DAY">MYNA DAY</SelectItem>
+                      <SelectItem value="MYNA NIGHT">MYNA NIGHT</SelectItem>
+                      <SelectItem value="JITHU">JITHU</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Cluster / Line *</Label>
+                  <Input
+                    value={clusterName}
+                    onChange={(e) => setClusterName(e.target.value)}
+                    placeholder="e.g. Cluster A"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Weight &amp; Glue Line *</Label>
+                  <Select value={glueSpecId} onValueChange={setGlueSpecId}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PLYWOOD_GLUE_SPECS.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {s.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Glue Type *</Label>
+                  <Select value={glueType} onValueChange={setGlueType}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GLUE_TYPES.map((g) => (
+                        <SelectItem key={g} value={g}>{g} Glue</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="col-span-2 space-y-1">
+                  <Label className="text-[11px]">Deduct Glue Stock (Optional)</Label>
+                  <Select value={selectedGlueId} onValueChange={setSelectedGlueId}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="None" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">-- Skip Glue Stock Deduction --</SelectItem>
+                      {glueProducts.map((g) => (
+                        <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="col-span-2 space-y-1">
+                  <Label className="text-[11px]">Deduct Film Stock (2 Face • Optional)</Label>
+                  <Select value={selectedFilmId} onValueChange={setSelectedFilmId}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="None" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">-- No Film / Non-Film Board --</SelectItem>
+                      {filmProducts.map((f) => (
+                        <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
