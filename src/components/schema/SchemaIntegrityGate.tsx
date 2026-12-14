@@ -6,7 +6,6 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  Database,
   CheckCircle2,
   AlertTriangle,
   Copy,
@@ -20,6 +19,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IosSpinner } from "@/components/ui/IosSpinner";
+import { StartupSplashScreen } from "@/components/StartupSplashScreen";
 import { getStoredCredentials, disconnectSupabase } from "@/lib/supabase";
 import { checkSchemaHealth, applyMasterSchema, SchemaHealthResult } from "@/lib/db/schemaSync";
 import { MASTER_SCHEMA_SQL } from "@/lib/db/masterSchemaSql";
@@ -190,35 +190,28 @@ export function SchemaIntegrityGate({ children, onResetDatabase }: SchemaIntegri
   // 1. Loading state during probe or background auto-migration
   if (checking || autoMigrating) {
     return (
-      <div className="min-h-screen w-full bg-zinc-950 flex flex-col items-center justify-center p-6 text-center select-none">
-        <div className="relative mb-6">
-          <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-            <Database className="w-8 h-8 animate-pulse" />
-          </div>
-          <span className="absolute -top-1 -right-1 flex h-4 w-4">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-4 w-4 bg-emerald-500" />
-          </span>
-        </div>
-        <h2 className="text-xl font-bold tracking-tight text-white mb-2">
-          {autoMigrating ? "Syncing Database Schema..." : "Verifying Supabase Schema..."}
-        </h2>
-        <p className="text-sm text-zinc-400 max-w-sm mb-4">
-          {autoMigrating
-            ? "Applying master schema and verifying enterprise accounting invariants."
-            : "Checking all 26 ERP tables, columns, and atomic stored procedures."}
-        </p>
-        <IosSpinner size="md" className="text-emerald-500 mb-6" />
-
-        <button
-          type="button"
-          onClick={handleResetDatabase}
-          className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors flex items-center gap-1.5 cursor-pointer underline underline-offset-4"
-        >
-          <LogOut className="w-3.5 h-3.5 text-zinc-400" />
-          <span>Need to switch database? Run onboarding again</span>
-        </button>
-      </div>
+      <StartupSplashScreen
+        statusMessage={
+          autoMigrating
+            ? "Syncing Supabase master database schema..."
+            : "Loading Supabase & verifying database schema..."
+        }
+        subMessage={
+          autoMigrating
+            ? "Applying master tables, relations, and stored procedures without data loss."
+            : "Checking all 26 ERP tables, columns, and atomic database functions."
+        }
+        footerAction={
+          <button
+            type="button"
+            onClick={handleResetDatabase}
+            className="text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors flex items-center gap-1 cursor-pointer underline underline-offset-4"
+          >
+            <LogOut className="w-3 h-3 text-zinc-400" />
+            <span>Switch Database</span>
+          </button>
+        }
+      />
     );
   }
 

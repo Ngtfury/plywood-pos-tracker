@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Plywood POS",
+  "productName": "Novix Cloud",
   "version": "0.1.0",
-  "identifier": "com.plywood.software",
+  "identifier": "com.novixcloud.pos",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Plywood POS",
+        "title": "Novix Cloud",
         "width": 1280,
         "height": 800
       }

@@ -38,6 +38,7 @@ import {
 } from "@/lib/db/queries";
 import { getBusinessEntities, getBankAccounts } from "@/lib/db/accounting";
 import type { BankAccount } from "@/lib/db/erp";
+import novixLogo from "@/assets/novix-cloud-logo.png";
 
 interface NavGroup {
   label: string;
@@ -163,9 +164,14 @@ export function Sidebar() {
   return (
     <div className="flex h-screen w-64 flex-col border-r bg-card">
       {/* Logo */}
-      <div className="px-5 py-4 border-b border-border/50">
-        <h1 className="text-lg font-bold tracking-tight text-primary">Plywood ERP</h1>
-        <p className="text-[10px] text-muted-foreground mt-0.5">Production Management System</p>
+      <div className="px-4 py-3.5 border-b border-border/50 flex items-center gap-3">
+        <div className="w-10 h-10 shrink-0 rounded-xl bg-white p-1 shadow-sm ring-1 ring-border flex items-center justify-center">
+          <img src={novixLogo} alt="Novix Cloud" className="w-full h-full object-contain" />
+        </div>
+        <div className="min-w-0">
+          <h1 className="text-base font-bold tracking-tight text-foreground leading-tight">Novix Cloud</h1>
+          <p className="text-[10px] text-muted-foreground">POS &amp; ERP Cloud Suite</p>
+        </div>
       </div>
 
       {/* Quick Action Buttons & Current Balance */}

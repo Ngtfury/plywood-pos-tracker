@@ -1,20 +1,19 @@
 import React, { useState } from "react";
 import { 
-  Lock, 
   Unlock, 
   Key, 
   Eye, 
   EyeOff, 
   ShieldCheck, 
   AlertCircle, 
-  ArrowRight,
-  ShieldAlert
+  ArrowRight
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { IosSpinner } from "@/components/ui/IosSpinner";
 import { useUserAuth } from "@/auth/UserAuthContext";
+import novixLogo from "@/assets/novix-cloud-logo.png";
 
 export function AuthGate() {
   const { hasPassword, login, setupPassword } = useUserAuth();
@@ -98,24 +97,18 @@ export function AuthGate() {
 
           {/* Header & Icon */}
           <div className="text-center space-y-3 mb-6">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 p-0.5 shadow-lg shadow-emerald-500/20 flex items-center justify-center">
-              <div className="w-full h-full bg-zinc-950/40 rounded-[14px] flex items-center justify-center backdrop-blur-sm">
-                {hasPassword ? (
-                  <Lock className="w-7 h-7 text-white" />
-                ) : (
-                  <ShieldAlert className="w-7 h-7 text-white" />
-                )}
-              </div>
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-white p-1.5 shadow-lg shadow-cyan-500/15 ring-1 ring-white/20 flex items-center justify-center">
+              <img src={novixLogo} alt="Novix Cloud" className="w-full h-full object-contain" />
             </div>
 
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-white">
-                {hasPassword ? "Application Locked" : "Create Master Password"}
+                {hasPassword ? "Novix Cloud Locked" : "Create Master Password"}
               </h1>
               <p className="text-xs text-zinc-400 mt-1 max-w-xs mx-auto leading-relaxed">
                 {hasPassword
-                  ? "Enter your master access password to open Plywood POS."
-                  : "Secure your ERP installation. This password will be required each time you start the app."}
+                  ? "Enter your master access password to open Novix Cloud."
+                  : "Secure your Novix Cloud installation. This password will be required each time you start the app."}
               </p>
             </div>
           </div>

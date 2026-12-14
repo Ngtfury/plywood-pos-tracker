@@ -30,11 +30,99 @@ import {
   CustomFieldDef, 
   Transaction 
 } from "@/lib/db/queries";
-import { getBankAccounts } from "@/lib/db/accounting";
-import type { BankAccount } from "@/lib/db/erp";
+import { getBankAccounts, getEmployees } from "@/lib/db/accounting";
+import { getErpSettings } from "@/lib/db/inventory";
+import type { BankAccount, Employee } from "@/lib/db/erp";
 import { useStore } from "@/store";
-import { CreditCard, Calendar, AlertCircle, Wallet, Landmark } from "lucide-react";
+import { CreditCard, Calendar, AlertCircle, Wallet, Landmark, Users, Check } from "lucide-react";
 import { IosSpinner } from "@/components/ui/IosSpinner";
+
+interface SavedLabourSheetSummary {
+  staffAmounts: Record<string, number>;
+  sectionTotals: { label: string; amount: number }[];
+}
+
+const LABOUR_WORK_TYPES = [
+  "Staff Wage",
+  "Peeling",
+  "Press",
+  "Core / Finishing",
+  "Loading / Unloading",
+  "Dryer Cleaning",
+  "OT / Extra",
+];
+
+function isContractorLikeEntity(entity?: Entity): boolean {
+  if (!entity) return false;
+  return /contractor|labour|labor|staff|worker/i.test(`${entity.type || ""} ${entity.name || ""}`);
+}
+
+function isLabourLikeCategory(category?: Category): boolean {
+  if (!category) return false;
+  return /labour|labor|wages|contractor|staff|salary/i.test(category.name || "");
+}
+
+function parseSavedLabourSheet(rawJson?: string): SavedLabourSheetSummary | null {
+  if (!rawJson) return null;
+  try {
+    const d = JSON.parse(rawJson);
+    const indoNetTon = Math.max(0, (Number(d.indoPeelingTon) || 0) + (Number(d.indoOpenTon) || 0) - (Number(d.indoCloseTon) || 0));
+    const peelingTotal = indoNetTon * 560 + (Number(d.indoUnsizeTon) || 0) * 660;
+    const sansNetTon = Math.max(0, (Number(d.sansPeelingTon) || 0) + (Number(d.sansOpenTon) || 0) - (Number(d.sansCloseTon) || 0));
+    const sansTotal = sansNetTon * 600;
+
+    let pressTotal = 0;
+    let coreTotal = ((Number(d.coreFilmDay) || 0) + (Number(d.coreFilmNight) || 0) + (Number(d.coreFilmNew) || 0)) * 90;
+    let finishingTotal = (Number(d.loadingQty) || 0) * (Number(d.loadingRate) || 0);
+    const coreRates: Record<string, number> = { "12MM": 0.25, "12MMCHEQ": 0.25, "38KG": 0.28 };
+    const finishRates: Record<string, number> = { "12MM": 0.5, "12MMCHEQ": 0.5, "38KG": 0.53 };
+    for (const r of d.pressRows || []) {
+      const sqft = (Number(r.boards) || 0) * 32;
+      pressTotal += sqft * (Number(r.rate) || 0);
+      coreTotal += sqft * (coreRates[r.item] ?? 0.25);
+      finishingTotal += sqft * (finishRates[r.item] ?? 0.5);
+    }
+
+    const ibrTotal = (Number(d.ibrSteamLoad) || 0) * 105 + (Number(d.ibrNoSteamLoad) || 0) * 50 + (Number(d.ibrExtra) || 0);
+    const dryerTotal = Number(d.dryerCleaning) || 0;
+    const staffAmounts: Record<string, number> = {};
+    let staffTotal = 0;
+    for (const st of d.staffRows || []) {
+      const std = Number(st.stdRate) || 0;
+      const ot = Number(st.otHours) || 0;
+      const pay = std + ot * (std / 6 / 12);
+      if (st.name) staffAmounts[String(st.name).trim().toLowerCase()] = pay;
+      staffTotal += pay;
+    }
+
+    const grandTotal =
+      peelingTotal +
+      pressTotal +
+      coreTotal +
+      finishingTotal +
+      dryerTotal +
+      staffTotal +
+      sansTotal +
+      ibrTotal +
+      (Number(d.wasteAmount) || 0) +
+      (Number(d.unloadingAmount) || 0);
+
+    return {
+      staffAmounts,
+      sectionTotals: [
+        { label: "Grand Total", amount: grandTotal },
+        { label: "Staff Total", amount: staffTotal },
+        { label: "Peeling", amount: peelingTotal + sansTotal },
+        { label: "Press", amount: pressTotal },
+        { label: "Core / Finishing", amount: coreTotal + finishingTotal },
+        { label: "IBR & Dryer", amount: ibrTotal + dryerTotal },
+        { label: "Waste & Unloading", amount: (Number(d.wasteAmount) || 0) + (Number(d.unloadingAmount) || 0) },
+      ].filter((s) => s.amount > 0),
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface QuickEntryModalProps {
   type: "IN" | "OUT";
@@ -49,7 +137,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [entityId, setEntityId] = useState("");
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState("");
-  const [customData, setCustomData] = useState<Record<string, string>>({});
+  const [notesManuallyEdited, setNotesManuallyEdited] = useState(false);
+  const [customData, setCustomData] = useState<Record<string, any>>({});
 
   // Credit system fields
   const [isCredit, setIsCredit] = useState(false);
@@ -62,6 +151,13 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [paymentReference, setPaymentReference] = useState("");
   const [validationError, setValidationError] = useState("");
   const [paymentMode, setPaymentMode] = useState<"cash_only" | "bank_transfer_only" | "cash_and_bank">("cash_only");
+
+  // Contractor & staff labour charge fields
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
+  const [selectedLabourType, setSelectedLabourType] = useState("");
+  const [includeLabourDetails, setIncludeLabourDetails] = useState(false);
+  const [savedLabourSheet, setSavedLabourSheet] = useState<SavedLabourSheetSummary | null>(null);
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
@@ -79,6 +175,9 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     getEntities().then(setEntities).catch(console.error);
     getCustomFields().then(setCustomFields).catch(console.error);
     getBankAccounts().then(setBankAccounts).catch(console.error);
+    if (type === "OUT") {
+      getEmployees().then(setEmployees).catch(console.error);
+    }
   }, [type, refreshTrigger]);
 
   // Load active company's live current balance
@@ -105,6 +204,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setEntityId(initialTransaction?.entity_id || "none");
       setDate(initialTransaction?.date ? initialTransaction.date.slice(0, 10) : new Date().toISOString().split('T')[0]);
       setNotes(initialTransaction?.notes || "");
+      setNotesManuallyEdited(Boolean(initialTransaction?.notes));
       setCustomData(initialTransaction?.custom_data || {});
       setIsCredit(false);
       setTotalBillAmount("");
@@ -115,6 +215,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setBankAccountId(payment.bank_account_id || "");
       setPaymentReference(payment.payment_reference || initialTransaction?.reference || "");
       setValidationError("");
+      const savedStaffIds = Array.isArray(payment.staff_ids)
+        ? payment.staff_ids.map(String)
+        : (typeof payment.staff_id === "string" && payment.staff_id
+          ? payment.staff_id.split(",").map((s: string) => s.trim()).filter(Boolean)
+          : []);
+      setSelectedStaffIds(savedStaffIds);
+      setSelectedLabourType(typeof payment.labour_type === "string" ? payment.labour_type : "");
+      setIncludeLabourDetails(Boolean(payment.labour_charge) || savedStaffIds.length > 0);
       if (initialTransaction) {
         const isCred = (initialTransaction.balance_due || 0) > 0 || initialTransaction.total_amount != null;
         setIsCredit(isCred);
@@ -152,6 +260,99 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const receivedBank = parseFloat(bankAmount) || 0;
   const receivedBreakdownTotal = receivedCash + receivedBank;
   const activeAmount = isCredit ? calcPaid : (parseFloat(amount) || 0);
+  useEffect(() => {
+    if (!isOpen || type !== "OUT" || !date) {
+      setSavedLabourSheet(null);
+      return;
+    }
+    getErpSettings()
+      .then((settings) => {
+        setSavedLabourSheet(parseSavedLabourSheet(settings[`labour_sheet_${date}`]));
+      })
+      .catch(() => setSavedLabourSheet(null));
+  }, [isOpen, type, date]);
+
+  const activeEmployees = employees.filter((e) => e.is_active !== false);
+  const selectedEntity = entities.find((e) => e.id === entityId);
+  const selectedCategory = categories.find((c) => c.id === categoryId);
+  const isContractorEntity = type === "OUT" && isContractorLikeEntity(selectedEntity);
+  const isLabourCategory = type === "OUT" && isLabourLikeCategory(selectedCategory);
+  const showLabourChargeSection = type === "OUT" && (isContractorEntity || isLabourCategory || includeLabourDetails);
+  const selectedStaffMembers = activeEmployees.filter((emp) => selectedStaffIds.includes(emp.id));
+
+  const applyExpenseAmount = (rawAmount: number) => {
+    if (!(rawAmount > 0)) return;
+    const formatted = Number.isInteger(rawAmount) ? String(rawAmount) : rawAmount.toFixed(2);
+    if (isCredit) {
+      setTotalBillAmount(formatted);
+      if (!paidNowAmount || parseFloat(paidNowAmount) === 0) {
+        setPaidNowAmount(formatted);
+      }
+    } else {
+      setAmount(formatted);
+      if (receivedBank <= 0) setCashAmount(formatted);
+    }
+  };
+
+  const syncLabourNotes = (staffIds: string[], labourTypeVal: string, currentEntity?: Entity) => {
+    if (notesManuallyEdited) return;
+    const staffNames = activeEmployees
+      .filter((e) => staffIds.includes(e.id))
+      .map((e) => (e.designation ? `${e.name} (${e.designation})` : e.name));
+    const parts: string[] = ["Labour Charge"];
+    if (labourTypeVal) parts[0] = `Labour Charge (${labourTypeVal})`;
+    if (staffNames.length > 0) parts.push(`Staff: ${staffNames.join(", ")}`);
+    else if (currentEntity && isContractorLikeEntity(currentEntity)) parts.push(`Contractor: ${currentEntity.name}`);
+    setNotes(parts.join(" — "));
+  };
+
+  const handleEntityChange = (nextEntityId: string) => {
+    setEntityId(nextEntityId);
+    if (type !== "OUT") return;
+    const ent = entities.find((e) => e.id === nextEntityId);
+    if (isContractorLikeEntity(ent)) {
+      if (!categoryId) {
+        const labourCat = categories.find((c) => isLabourLikeCategory(c));
+        if (labourCat) setCategoryId(labourCat.id);
+      }
+      syncLabourNotes(selectedStaffIds, selectedLabourType, ent);
+    }
+  };
+
+  const toggleStaffSelection = (staffId: string) => {
+    const nextIds = selectedStaffIds.includes(staffId)
+      ? selectedStaffIds.filter((id) => id !== staffId)
+      : [...selectedStaffIds, staffId];
+    setSelectedStaffIds(nextIds);
+    syncLabourNotes(nextIds, selectedLabourType, selectedEntity);
+
+    // Auto-fill sheet wage if amount isn't entered yet and daily labour sheet has matching staff rates
+    if ((!amount || parseFloat(amount) <= 0) && !isCredit && savedLabourSheet) {
+      const sheetSum = activeEmployees
+        .filter((e) => nextIds.includes(e.id))
+        .reduce((sum, emp) => sum + (savedLabourSheet.staffAmounts[emp.name.trim().toLowerCase()] || 0), 0);
+      if (sheetSum > 0) applyExpenseAmount(sheetSum);
+    }
+  };
+
+  const handlePrimaryStaffDropdown = (val: string) => {
+    if (val === "none") {
+      setSelectedStaffIds([]);
+      syncLabourNotes([], selectedLabourType, selectedEntity);
+      return;
+    }
+    const nextIds = selectedStaffIds.includes(val) ? selectedStaffIds : [...selectedStaffIds, val];
+    setSelectedStaffIds(nextIds);
+    syncLabourNotes(nextIds, selectedLabourType, selectedEntity);
+
+    if ((!amount || parseFloat(amount) <= 0) && !isCredit && savedLabourSheet) {
+      const sheetSum = activeEmployees
+        .filter((e) => nextIds.includes(e.id))
+        .reduce((sum, emp) => sum + (savedLabourSheet.staffAmounts[emp.name.trim().toLowerCase()] || 0), 0);
+      if (sheetSum > 0) applyExpenseAmount(sheetSum);
+    }
+  };
+
   const selectedBankAccount = bankAccounts.find((bank) => bank.id === bankAccountId);
 
   // Live balance calculation: ONLY cash portion alters Cash-in-Hand!
@@ -236,6 +437,15 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             bank_amount: paid > 0 ? receivedBank : 0,
             bank_account_id: (paid > 0 && receivedBank > 0) ? bankAccountId : null,
             payment_reference: (paid > 0 && paymentReference) ? paymentReference : null,
+            ...(type === "OUT" && (showLabourChargeSection || selectedStaffMembers.length > 0)
+              ? {
+                  labour_charge: true,
+                  labour_type: selectedLabourType || null,
+                  staff_id: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.id).join(",") : null,
+                  staff_ids: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.id) : [],
+                  staff_name: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.name).join(", ") : null,
+                }
+              : {}),
           },
         };
         if (initialTransaction) {
@@ -269,6 +479,15 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             bank_amount: receivedBank,
             bank_account_id: receivedBank > 0 ? bankAccountId : null,
             payment_reference: paymentReference || null,
+            ...(type === "OUT" && (showLabourChargeSection || selectedStaffMembers.length > 0)
+              ? {
+                  labour_charge: true,
+                  labour_type: selectedLabourType || null,
+                  staff_id: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.id).join(",") : null,
+                  staff_ids: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.id) : [],
+                  staff_name: selectedStaffMembers.length > 0 ? selectedStaffMembers.map((s) => s.name).join(", ") : null,
+                }
+              : {}),
           }
         };
         if (initialTransaction) {
@@ -709,7 +928,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                   </span>
                 )}
               </Label>
-              <Select value={entityId} onValueChange={setEntityId}>
+              <Select value={entityId} onValueChange={handleEntityChange}>
                 <SelectTrigger className={isCredit && entityId === "none" ? "border-rose-500" : ""}>
                   <SelectValue placeholder="Select entity" />
                 </SelectTrigger>
@@ -723,6 +942,191 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 </SelectContent>
               </Select>
             </div>
+
+            {type === "OUT" && !isContractorEntity && !isLabourCategory && (
+              <div className="sm:col-span-2 flex items-center justify-between px-3 py-2 rounded-lg border border-border/60 bg-muted/20">
+                <span className="text-xs text-muted-foreground flex items-center gap-2">
+                  <Users className="h-3.5 w-3.5 text-amber-400" />
+                  Paying contractor or staff labour charge?
+                </span>
+                <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeLabourDetails}
+                    onChange={(e) => setIncludeLabourDetails(e.target.checked)}
+                    className="rounded border-border accent-amber-500"
+                  />
+                  <span>Link Staff / Labour Charge</span>
+                </label>
+              </div>
+            )}
+
+            {showLabourChargeSection && (
+              <div className="sm:col-span-2 rounded-lg border border-amber-500/35 bg-amber-500/5 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4 text-amber-400" />
+                    <div>
+                      <p className="text-xs font-semibold text-amber-300">
+                        Contractor & Staff Labour Charge
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {isContractorEntity
+                          ? `Contractor detected (${selectedEntity?.name}) — select staff from DB`
+                          : "Select staff member(s) & work type for this labour expense"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    {activeEmployees.length} DB Staff
+                  </span>
+                </div>
+
+                {/* Staff Dropdown (Searchable) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Select Staff (from DB)</Label>
+                    <Select
+                      value={selectedStaffIds[selectedStaffIds.length - 1] || "none"}
+                      onValueChange={handlePrimaryStaffDropdown}
+                    >
+                      <SelectTrigger className="h-9 bg-background/70">
+                        <SelectValue placeholder="Choose staff member..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">-- Clear / General Contractor --</SelectItem>
+                        {activeEmployees.map((emp) => (
+                          <SelectItem key={emp.id} value={emp.id}>
+                            {emp.name}
+                            {emp.designation ? ` — ${emp.designation}` : ""}
+                            {emp.monthly_salary > 0 ? ` (₹${Number(emp.monthly_salary).toLocaleString("en-IN")})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Labour Work / Section</Label>
+                    <Select
+                      value={selectedLabourType || "none"}
+                      onValueChange={(val) => {
+                        const nextType = val === "none" ? "" : val;
+                        setSelectedLabourType(nextType);
+                        syncLabourNotes(selectedStaffIds, nextType, selectedEntity);
+                      }}
+                    >
+                      <SelectTrigger className="h-9 bg-background/70">
+                        <SelectValue placeholder="Select work type..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">-- Any Work Type --</SelectItem>
+                        {LABOUR_WORK_TYPES.map((lt) => (
+                          <SelectItem key={lt} value={lt}>{lt}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                {/* Quick Multi-Staff Pills from DB */}
+                {activeEmployees.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>Quick Toggle Staff ({selectedStaffMembers.length} selected):</span>
+                      {selectedStaffMembers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStaffIds([]);
+                            syncLabourNotes([], selectedLabourType, selectedEntity);
+                          }}
+                          className="text-rose-400 hover:underline"
+                        >
+                          Clear Staff
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+                      {activeEmployees.map((emp) => {
+                        const isPicked = selectedStaffIds.includes(emp.id);
+                        return (
+                          <button
+                            key={emp.id}
+                            type="button"
+                            onClick={() => toggleStaffSelection(emp.id)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                              isPicked
+                                ? "bg-amber-500/20 text-amber-200 border-amber-500/60"
+                                : "bg-background/60 text-muted-foreground border-border/70 hover:text-foreground hover:border-border"
+                            }`}
+                          >
+                            {isPicked && <Check className="h-3 w-3 text-amber-400" />}
+                            <span>{emp.name}</span>
+                            {emp.designation && <span className="opacity-65">({emp.designation})</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-300/80 bg-background/50 px-2.5 py-2 rounded border border-amber-500/20">
+                    No staff records found in DB yet. Add employees under Payroll / Staff Directory to select them here.
+                  </p>
+                )}
+
+                {/* One-Click Wage / Daily Labour Sheet Fillers */}
+                {(selectedStaffMembers.length > 0 || savedLabourSheet) && (
+                  <div className="pt-2 border-t border-amber-500/20 space-y-1.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Quick Fill Amount
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedStaffMembers.some((s) => s.monthly_salary > 0) && (() => {
+                        const totalSalary = selectedStaffMembers.reduce((s, e) => s + (Number(e.monthly_salary) || 0), 0);
+                        const dailyRate = Math.round(totalSalary / 26);
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => applyExpenseAmount(totalSalary)}
+                              className="px-2 py-1 rounded bg-background/80 border border-border text-[11px] font-mono hover:border-amber-500/50 transition-colors"
+                            >
+                              Full Wage/Salary: ₹{totalSalary.toLocaleString("en-IN")}
+                            </button>
+                            {dailyRate > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => applyExpenseAmount(dailyRate)}
+                                className="px-2 py-1 rounded bg-background/80 border border-border text-[11px] font-mono hover:border-amber-500/50 transition-colors"
+                              >
+                                Daily (÷26): ₹{dailyRate.toLocaleString("en-IN")}
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
+                      {savedLabourSheet?.sectionTotals.map((sec) => (
+                        <button
+                          key={sec.label}
+                          type="button"
+                          onClick={() => {
+                            applyExpenseAmount(sec.amount);
+                            if (!selectedLabourType) {
+                              setSelectedLabourType(sec.label);
+                              syncLabourNotes(selectedStaffIds, sec.label, selectedEntity);
+                            }
+                          }}
+                          className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] font-mono hover:bg-emerald-500/20 transition-colors"
+                        >
+                          Sheet {sec.label}: ₹{sec.amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="notes">Notes / Bill Reference</Label>
@@ -730,7 +1134,10 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 id="notes" 
                 placeholder="e.g. Invoice #2034, Plywood 18mm batch" 
                 value={notes}
-                onChange={(e) => setNotes(e.currentTarget.value)}
+                onChange={(e) => {
+                  setNotes(e.currentTarget.value);
+                  setNotesManuallyEdited(true);
+                }}
               />
             </div>
           </div>
@@ -746,7 +1153,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                     <Input 
                       id={`custom_${field.id}`}
                       type={field.type === "number" ? "number" : "text"}
-                      value={customData[field.id] || ""}
+                      value={String(customData[field.id] ?? "")}
                       onChange={(e) => setCustomData({ ...customData, [field.id]: e.currentTarget.value })}
                       placeholder={`Enter ${field.name.toLowerCase()}...`}
                     />

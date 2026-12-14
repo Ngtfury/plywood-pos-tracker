@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { IosSpinner } from "@/components/ui/IosSpinner";
 import { testConnection, markSupabaseConfigured } from "@/lib/supabase";
 import { MASTER_SCHEMA_SQL } from "@/lib/db/masterSchemaSql";
+import novixLogo from "@/assets/novix-cloud-logo.png";
 
 interface OnboardingProps {
   onComplete: () => void;
@@ -98,10 +99,8 @@ export function Onboarding({ onComplete }: OnboardingProps) {
           {step === 1 && (
             <div className="space-y-6 text-center animate-in fade-in zoom-in-95 duration-300">
               {/* App Emblem */}
-              <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 p-0.5 shadow-lg shadow-emerald-500/20 flex items-center justify-center">
-                <div className="w-full h-full bg-zinc-950/40 rounded-[14px] flex items-center justify-center backdrop-blur-sm">
-                  <Database className="w-8 h-8 text-white" />
-                </div>
+              <div className="mx-auto w-20 h-20 rounded-2xl bg-white p-2 shadow-xl shadow-sky-500/20 border border-white/20 flex items-center justify-center">
+                <img src={novixLogo} alt="Novix Cloud" className="w-full h-full object-contain" />
               </div>
 
               <div>
@@ -110,7 +109,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                   Production Ready Setup
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                  Plywood POS Tracker
+                  Novix Cloud
                 </h1>
                 <p className="text-sm text-zinc-400 max-w-md mx-auto mt-2 leading-relaxed">
                   Enterprise-grade Point of Sale, Credit & Ledger Management engineered specifically for Plywood, Timber, and Building Material businesses.
@@ -332,7 +331,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                   Database Connected!
                 </h2>
                 <p className="text-xs sm:text-sm text-zinc-400 max-w-sm mx-auto">
-                  Your Plywood POS Tracker is now securely connected to Supabase and ready for production operations.
+                  Your Novix Cloud ERP workspace is now securely connected to Supabase and ready for production operations.
                 </p>
               </div>
 

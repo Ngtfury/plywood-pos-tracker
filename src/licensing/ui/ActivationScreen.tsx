@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { 
   Key, 
   ShieldAlert, 
-  ShieldCheck, 
   Laptop, 
   Building2, 
   AlertCircle, 
@@ -16,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { IosSpinner } from "@/components/ui/IosSpinner";
 import { useLicense } from "../LicenseContext";
 import { isLicenseMockEnabled } from "../LicenseMock";
+import novixLogo from "@/assets/novix-cloud-logo.png";
 
 export function ActivationScreen() {
   const { licenseState, errorMessage, machineId, activate, validate } = useLicense();
@@ -67,17 +67,15 @@ export function ActivationScreen() {
 
           {/* Header & Logo */}
           <div className="text-center space-y-3 mb-6">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 p-0.5 shadow-lg shadow-emerald-500/20 flex items-center justify-center">
-              <div className="w-full h-full bg-zinc-950/40 rounded-[14px] flex items-center justify-center backdrop-blur-sm">
-                <ShieldCheck className="w-7 h-7 text-white" />
-              </div>
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-white p-1.5 shadow-lg shadow-cyan-500/20 ring-1 ring-white/20 flex items-center justify-center">
+              <img src={novixLogo} alt="Novix Cloud" className="w-full h-full object-contain" />
             </div>
 
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-white">
-                Plywood Tracker
+                Novix Cloud
               </h1>
-              <p className="text-xs uppercase tracking-wider text-emerald-400 font-semibold mt-0.5">
+              <p className="text-xs uppercase tracking-wider text-cyan-400 font-semibold mt-0.5">
                 Software License Activation
               </p>
             </div>
@@ -213,7 +211,7 @@ export function ActivationScreen() {
                 <Building2 className="w-3.5 h-3.5 text-zinc-500" />
                 Application:
               </span>
-              <span className="text-zinc-300 font-medium">Plywood POS &amp; ERP</span>
+              <span className="text-zinc-300 font-medium">Novix Cloud POS &amp; ERP</span>
             </div>
 
             <div className="flex items-center justify-between">
