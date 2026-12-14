@@ -628,3 +628,55 @@ export const INVENTORY_CATEGORIES = [
   { value: 'gum_resin',     label: 'Glue / Resin (PF & MUF)' },
   { value: 'other',         label: 'Other' },
 ];
+
+export const HSN_CODE_CATALOG: Record<string, { hsn: string; gstRate: number; description: string }> = {
+  film_faced_plywood: { hsn: '44129990', gstRate: 18, description: 'WBP / Film Faced / Shuttering Plywood' },
+  plywood:            { hsn: '441231',   gstRate: 18, description: 'Plywood, Veneered Panels & Laminated Wood' },
+  flush_door:         { hsn: '441820',   gstRate: 18, description: 'Flush Doors & Joinery' },
+  face_veneer:        { hsn: '440890',   gstRate: 12, description: 'Face Veneer Sheets' },
+  other_veneer:       { hsn: '440890',   gstRate: 12, description: 'Core Veneer Sheets' },
+  film:               { hsn: '481190',   gstRate: 18, description: 'Phenolic Impregnated Film Paper' },
+  wood:               { hsn: '440799',   gstRate: 18, description: 'Sawn Timber & Wood Logs' },
+  pf_glue:            { hsn: '39094020', gstRate: 18, description: 'Phenol Formaldehyde (PF) Resin / Glue' },
+  muf_glue:           { hsn: '39092090', gstRate: 18, description: 'Melamine Urea Formaldehyde (MUF) Resin / Glue' },
+  gum_resin:          { hsn: '35069910', gstRate: 18, description: 'Synthetic Wood Adhesive / Resin Glue' },
+  other:              { hsn: '44129990', gstRate: 18, description: 'Other Plywood / Wood Products' },
+};
+
+/**
+ * Automatically resolves the Indian GST HSN code from product category, name, and grade.
+ */
+export function getHsnCodeForProduct(params: {
+  category?: string | null;
+  name?: string | null;
+  grade?: string | null;
+  fallbackHsn?: string | null;
+}): string {
+  const cat = (params.category || '').toLowerCase();
+  const text = `${params.name || ''} ${params.grade || ''}`.toLowerCase();
+
+  if (text.includes('film') && (cat === 'other_veneer' || !text.includes('plywood'))) {
+    return HSN_CODE_CATALOG.film.hsn;
+  }
+  if (cat === 'plywood' || text.includes('ply') || text.includes('mm') || text.includes('kg')) {
+    if (text.includes('film') || text.includes('wbp') || text.includes('shuttering') || text.includes('cheq')) {
+      return HSN_CODE_CATALOG.film_faced_plywood.hsn;
+    }
+    if (text.includes('door')) {
+      return HSN_CODE_CATALOG.flush_door.hsn;
+    }
+    return params.fallbackHsn || HSN_CODE_CATALOG.film_faced_plywood.hsn;
+  }
+  if (cat === 'face_veneer' || text.includes('face veneer')) return HSN_CODE_CATALOG.face_veneer.hsn;
+  if (cat === 'other_veneer' || text.includes('core veneer')) return HSN_CODE_CATALOG.other_veneer.hsn;
+  if (cat === 'wood' || text.includes('timber') || text.includes('wood') || text.includes('log')) {
+    return HSN_CODE_CATALOG.wood.hsn;
+  }
+  if (cat === 'gum_resin' || text.includes('glue') || text.includes('resin')) {
+    if (text.includes('pf')) return HSN_CODE_CATALOG.pf_glue.hsn;
+    if (text.includes('muf')) return HSN_CODE_CATALOG.muf_glue.hsn;
+    return HSN_CODE_CATALOG.gum_resin.hsn;
+  }
+
+  return params.fallbackHsn || HSN_CODE_CATALOG.other.hsn;
+}

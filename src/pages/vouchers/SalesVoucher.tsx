@@ -23,6 +23,7 @@ import type { Voucher, VoucherLine, BankAccount, BusinessEntity, VoucherTaxSplit
 import {
   sqftToSqm, formatVoucherReference, numberToIndianWords,
   GST_STATES, getStateFromGstin, parseVoucherReference,
+  getHsnCodeForProduct,
 } from "@/lib/db/erp";
 import {
   getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
@@ -756,116 +757,116 @@ export function SalesVoucher() {
                     return saleTypeFilter === "ALL" || st === saleTypeFilter;
                   })
                   .map((v) => {
-                  const hasRound = v.round_off !== undefined && v.round_off !== 0;
-                  const isInter = v.tax_split?.isInterState;
-                  const vMeta = parseVoucherReference(v.reference);
-                  const isLocal = vMeta.saleType === "local";
-                  return (
-                    <TableRow key={v.id}>
-                      <TableCell>
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(v.id)}
-                          onChange={() => {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(v.id)) next.delete(v.id);
-                              else next.add(v.id);
-                              return next;
-                            });
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell className="font-mono text-xs font-semibold">
-                        <div>{v.voucher_number}</div>
-                        <Badge variant="outline" className={isLocal ? "text-[9px] border-amber-500/40 text-amber-400 mt-0.5" : "text-[9px] border-emerald-500/40 text-emerald-400 mt-0.5"}>
-                          {isLocal ? "LOCAL" : "NORMAL"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">{v.voucher_date?.split("T")[0]}</TableCell>
-                      <TableCell className="text-sm">
-                        <div className="font-medium">
-                          {isLocal && vMeta.targetEntityName ? `${vMeta.targetEntityName} (Own Phase)` : (v.party_entity_name ?? "—")}
-                        </div>
-                        {v.shipping && !v.shipping.sameAsBuyer && v.shipping.consigneeName && (
-                          <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                            <MapPin className="h-2.5 w-2.5 text-amber-500" />
-                            Ship: {v.shipping.consigneeName}
+                    const hasRound = v.round_off !== undefined && v.round_off !== 0;
+                    const isInter = v.tax_split?.isInterState;
+                    const vMeta = parseVoucherReference(v.reference);
+                    const isLocal = vMeta.saleType === "local";
+                    return (
+                      <TableRow key={v.id}>
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(v.id)}
+                            onChange={() => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(v.id)) next.delete(v.id);
+                                else next.add(v.id);
+                                return next;
+                              });
+                            }}
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-semibold">
+                          <div>{v.voucher_number}</div>
+                          <Badge variant="outline" className={isLocal ? "text-[9px] border-amber-500/40 text-amber-400 mt-0.5" : "text-[9px] border-emerald-500/40 text-emerald-400 mt-0.5"}>
+                            {isLocal ? "LOCAL" : "NORMAL"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">{v.voucher_date?.split("T")[0]}</TableCell>
+                        <TableCell className="text-sm">
+                          <div className="font-medium">
+                            {isLocal && vMeta.targetEntityName ? `${vMeta.targetEntityName} (Own Phase)` : (v.party_entity_name ?? "—")}
                           </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {v.transport?.vehicleNumber ? (
-                          <div className="flex items-center gap-1 font-mono">
-                            <Truck className="h-3 w-3 text-primary" />
-                            <span>{v.transport.vehicleNumber}</span>
-                            {v.transport.destination && <span className="text-[10px] text-muted-foreground">({v.transport.destination})</span>}
+                          {v.shipping && !v.shipping.sameAsBuyer && v.shipping.consigneeName && (
+                            <div className="text-[10px] text-muted-foreground flex items-center gap-1">
+                              <MapPin className="h-2.5 w-2.5 text-amber-500" />
+                              Ship: {v.shipping.consigneeName}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {v.transport?.vehicleNumber ? (
+                            <div className="flex items-center gap-1 font-mono">
+                              <Truck className="h-3 w-3 text-primary" />
+                              <span>{v.transport.vehicleNumber}</span>
+                              {v.transport.destination && <span className="text-[10px] text-muted-foreground">({v.transport.destination})</span>}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right text-xs font-mono">{fmt(v.subtotal)}</TableCell>
+                        <TableCell className="text-right text-xs font-mono">
+                          <div>{fmt(v.tax_amount)}</div>
+                          <div className="text-[10px] text-muted-foreground font-sans">
+                            {isInter !== undefined ? (isInter ? "IGST (Inter)" : "CGST+SGST") : "GST 18%"}
                           </div>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right text-xs font-mono">{fmt(v.subtotal)}</TableCell>
-                      <TableCell className="text-right text-xs font-mono">
-                        <div>{fmt(v.tax_amount)}</div>
-                        <div className="text-[10px] text-muted-foreground font-sans">
-                          {isInter !== undefined ? (isInter ? "IGST (Inter)" : "CGST+SGST") : "GST 18%"}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-semibold text-sm font-mono">
-                        <div>{fmt(v.total_amount)}</div>
-                        {hasRound && (
-                          <div className="text-[10px] text-muted-foreground font-normal">
-                            Rnd: {v.round_off! > 0 ? `+₹${v.round_off!.toFixed(2)}` : `-₹${Math.abs(v.round_off!).toFixed(2)}`}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold text-sm font-mono">
+                          <div>{fmt(v.total_amount)}</div>
+                          {hasRound && (
+                            <div className="text-[10px] text-muted-foreground font-normal">
+                              Rnd: {v.round_off! > 0 ? `+₹${v.round_off!.toFixed(2)}` : `-₹${Math.abs(v.round_off!).toFixed(2)}`}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right text-xs text-emerald-500 font-mono">{fmt(v.paid_amount)}</TableCell>
+                        <TableCell className="text-right text-xs text-rose-500 font-mono">{fmt(v.balance_due)}</TableCell>
+                        <TableCell>{paymentStatusBadge(v.payment_status)}</TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-blue-400 hover:text-blue-300"
+                              title="Edit Sales Voucher"
+                              onClick={() => handleOpenEdit(v.id)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-primary hover:text-primary/80"
+                              title="Print / View Tax Invoice"
+                              onClick={() => handleOpenPrint(v.id)}
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-amber-500 hover:text-amber-600 h-7 px-2"
+                              title="Cancel Voucher"
+                              onClick={() => handleCancel(v.id)}
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-rose-500 hover:text-rose-600 h-7 px-2"
+                              title="Delete Voucher"
+                              onClick={() => handleDelete(v)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
                           </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right text-xs text-emerald-500 font-mono">{fmt(v.paid_amount)}</TableCell>
-                      <TableCell className="text-right text-xs text-rose-500 font-mono">{fmt(v.balance_due)}</TableCell>
-                      <TableCell>{paymentStatusBadge(v.payment_status)}</TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-blue-400 hover:text-blue-300"
-                            title="Edit Sales Voucher"
-                            onClick={() => handleOpenEdit(v.id)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-primary hover:text-primary/80"
-                            title="Print / View Tax Invoice"
-                            onClick={() => handleOpenPrint(v.id)}
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-amber-500 hover:text-amber-600 h-7 px-2"
-                            title="Cancel Voucher"
-                            onClick={() => handleCancel(v.id)}
-                          >
-                            <XCircle className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-rose-500 hover:text-rose-600 h-7 px-2"
-                            title="Delete Voucher"
-                            onClick={() => handleDelete(v)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
               </TableBody>
             </Table>
           )}
@@ -885,22 +886,20 @@ export function SalesVoucher() {
               <button
                 type="button"
                 onClick={() => setSaleType("normal")}
-                className={`py-2 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  saleType === "normal"
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
+                className={`py-2 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${saleType === "normal"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+                  }`}
               >
                 Normal Sales (Other Party • Qty &amp; Rate)
               </button>
               <button
                 type="button"
                 onClick={() => setSaleType("local")}
-                className={`py-2 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  saleType === "local"
-                    ? "bg-amber-600 text-white shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
+                className={`py-2 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${saleType === "local"
+                  ? "bg-amber-600 text-white shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+                  }`}
               >
                 Local Sales (Own Company / Phase)
               </button>
@@ -1615,6 +1614,9 @@ export function SalesVoucher() {
                     {(printVoucher.lines || []).map((line, idx) => {
                       const unitLabel = line.unit === "sqm" ? "SQM" : line.unit === "sqft" ? "SQFT" : "NOS";
                       const sqmQty = line.quantity_sqft ? sqftToSqm(line.quantity_sqft) : 0;
+                      const lineHsn = getHsnCodeForProduct({
+                        name: line.product_name || line.description,
+                      });
                       return (
                         <tr key={line.id}>
                           <td className="p-1.5 border-r border-black/80 text-center font-mono">{idx + 1}</td>
@@ -1624,7 +1626,7 @@ export function SalesVoucher() {
                               {line.variant_size ? `${line.variant_size}` : ""} {line.variant_thickness ? `${line.variant_thickness}mm` : ""}
                             </div>
                           </td>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">441231</td>
+                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{lineHsn}</td>
                           <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.quantity} NOS</td>
                           <td className="p-1.5 border-r border-black/80 text-right font-mono">
                             {line.unit === "sqm" ? `${sqmQty.toFixed(4)} SQM` : line.quantity_sqft ? `${line.quantity_sqft.toFixed(2)} SQFT` : `${line.quantity} NOS`}
@@ -1733,24 +1735,51 @@ export function SalesVoucher() {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td className="p-1.5 border-r border-black/80 text-center font-mono">441231</td>
-                      <td className="p-1.5 border-r border-black/80 text-right font-mono">{printVoucher.subtotal.toFixed(2)}</td>
-                      {printTaxSplit.isInterState ? (
-                        <>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{printTaxSplit.igstPercent}%</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.igstAmount.toFixed(2)}</td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{printTaxSplit.cgstPercent}%</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.cgstAmount.toFixed(2)}</td>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{printTaxSplit.sgstPercent}%</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.sgstAmount.toFixed(2)}</td>
-                        </>
-                      )}
-                      <td className="p-1.5 text-right font-mono font-bold">{printVoucher.tax_amount.toFixed(2)}</td>
-                    </tr>
+                    {(() => {
+                      const hsnGroups = new Map<string, { taxable: number; tax: number; rate: number }>();
+                      for (const line of printVoucher.lines || []) {
+                        const code = getHsnCodeForProduct({
+                          name: line.product_name || line.description,
+                        });
+                        const taxable = Math.max(0, Number(line.line_total || 0) - Number(line.tax_amount || 0));
+                        const tax = Number(line.tax_amount || 0);
+                        const existing = hsnGroups.get(code) || { taxable: 0, tax: 0, rate: Number(line.tax_percent || 18) };
+                        hsnGroups.set(code, {
+                          taxable: existing.taxable + taxable,
+                          tax: existing.tax + tax,
+                          rate: Number(line.tax_percent || existing.rate),
+                        });
+                      }
+                      const rows = Array.from(hsnGroups.entries());
+                      if (rows.length === 0) {
+                        rows.push(["44129990", { taxable: printVoucher.subtotal, tax: printVoucher.tax_amount, rate: printTaxSplit.taxPercent }]);
+                      }
+                      return rows.map(([code, grp]) => {
+                        const halfRate = Math.round((grp.rate / 2) * 10) / 10;
+                        const cgst = Math.round((grp.tax / 2) * 100) / 100;
+                        const sgst = Math.round((grp.tax - cgst) * 100) / 100;
+                        return (
+                          <tr key={code}>
+                            <td className="p-1.5 border-r border-black/80 text-center font-mono">{code}</td>
+                            <td className="p-1.5 border-r border-black/80 text-right font-mono">{grp.taxable.toFixed(2)}</td>
+                            {printTaxSplit.isInterState ? (
+                              <>
+                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{grp.rate}%</td>
+                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{grp.tax.toFixed(2)}</td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{halfRate}%</td>
+                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{cgst.toFixed(2)}</td>
+                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{halfRate}%</td>
+                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{sgst.toFixed(2)}</td>
+                              </>
+                            )}
+                            <td className="p-1.5 text-right font-mono font-bold">{grp.tax.toFixed(2)}</td>
+                          </tr>
+                        );
+                      });
+                    })()}
                     <tr className="border-t border-black/80 bg-gray-50 font-bold">
                       <td className="p-1.5 border-r border-black/80 text-center uppercase">Total</td>
                       <td className="p-1.5 border-r border-black/80 text-right font-mono">{printVoucher.subtotal.toFixed(2)}</td>
