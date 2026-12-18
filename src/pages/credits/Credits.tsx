@@ -10,6 +10,7 @@ import {
   getCategories,
   getEntities,
   updateEntity,
+  isOpeningBalanceRecord,
   EntityCreditLedger,
   Category,
   Entity
@@ -94,6 +95,7 @@ export function Credits() {
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [paymentNotes, setPaymentNotes] = useState("");
+  const [paymentBillNumber, setPaymentBillNumber] = useState("");
   const [paymentBillId, setPaymentBillId] = useState<string>("fifo");
   const [paymentLoading, setPaymentLoading] = useState(false);
 
@@ -102,6 +104,8 @@ export function Credits() {
   const [addCreditDirection, setAddCreditDirection] = useState<"TO_GIVE" | "TO_GET">("TO_GIVE");
   const [addCreditEntityId, setAddCreditEntityId] = useState<string>("");
   const [addCreditCategoryId, setAddCreditCategoryId] = useState<string>("");
+  const [addCreditIsOpening, setAddCreditIsOpening] = useState(false);
+  const [addCreditBillNumber, setAddCreditBillNumber] = useState("");
   const [addCreditTotal, setAddCreditTotal] = useState<string>("");
   const [addCreditPaidUpfront, setAddCreditPaidUpfront] = useState<string>("0");
   const [addCreditDueDate, setAddCreditDueDate] = useState<string>("");
@@ -228,6 +232,7 @@ export function Credits() {
 
     setPaymentDate(new Date().toISOString().split('T')[0]);
     setPaymentNotes("");
+    setPaymentBillNumber("");
     setPaymentBillId("fifo");
     setPaymentModalOpen(true);
   };
@@ -244,7 +249,8 @@ export function Credits() {
         payment_type: paymentType,
         transaction_id: paymentBillId === "fifo" ? null : paymentBillId,
         payment_date: paymentDate + "T12:00:00Z",
-        notes: paymentNotes
+        notes: paymentNotes,
+        bill_number: paymentBillNumber || null,
       });
 
       triggerRefresh();
@@ -315,6 +321,8 @@ export function Credits() {
       setAddCreditEntityId(cust ? cust.id : "");
     }
     setAddCreditCategoryId("");
+    setAddCreditIsOpening(false);
+    setAddCreditBillNumber("");
     setAddCreditTotal("");
     setAddCreditPaidUpfront("0");
     setAddCreditDueDate("");
@@ -342,7 +350,9 @@ export function Credits() {
         category_id: addCreditCategoryId && addCreditCategoryId !== "none" ? addCreditCategoryId : null,
         due_date: addCreditDueDate || null,
         date: addCreditDate,
-        notes: addCreditNotes
+        notes: addCreditNotes || (addCreditIsOpening ? "Opening Balance" : undefined),
+        reference: addCreditBillNumber || null,
+        is_opening_balance: addCreditIsOpening,
       });
 
       triggerRefresh();
@@ -807,6 +817,40 @@ export function Credits() {
               </Select>
             </div>
 
+            {/* Credit Record Type & Bill Number */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label>Entry Kind</Label>
+                <Select
+                  value={addCreditIsOpening ? "opening" : "bill"}
+                  onValueChange={(val) => {
+                    const isOpen = val === "opening";
+                    setAddCreditIsOpening(isOpen);
+                    if (isOpen && !addCreditBillNumber) setAddCreditBillNumber("OPENING-BAL");
+                    if (isOpen && !addCreditNotes) setAddCreditNotes("Opening Balance");
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bill">Current Credit Bill / Invoice</SelectItem>
+                    <SelectItem value="opening">Opening Balance (Carried Forward)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="addBillNo">Bill Number / Invoice #</Label>
+                <Input
+                  id="addBillNo"
+                  placeholder="e.g. INV-330 or OPENING-BAL"
+                  value={addCreditBillNumber}
+                  onChange={(e) => setAddCreditBillNumber(e.target.value)}
+                />
+              </div>
+            </div>
+
             {/* Category (Optional) */}
             <div className="space-y-1.5">
               <Label>Category (Optional)</Label>
@@ -1086,18 +1130,42 @@ export function Credits() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>Allocation</Label>
-                <Select value={paymentBillId} onValueChange={setPaymentBillId}>
+                <Label>Bill Against Payment (Allocation)</Label>
+                <Select value={paymentBillId} onValueChange={(val) => {
+                  setPaymentBillId(val);
+                  if (val !== "fifo") {
+                    const pickedTxn = selectedPaymentLedger?.creditTransactions.find(t => t.id === val);
+                    const pickedVch = selectedPaymentLedger?.openVouchers?.find((v: any) => v.id === val);
+                    const billNo = pickedVch?.voucher_number || pickedTxn?.reference || pickedTxn?.custom_data?.bill_number || (pickedTxn && isOpeningBalanceRecord(pickedTxn) ? "OPENING BAL" : "");
+                    if (billNo && !paymentBillNumber) setPaymentBillNumber(billNo);
+                    const due = pickedVch ? Number(pickedVch.balance_due) : Number(pickedTxn?.balance_due || 0);
+                    if (due > 0) setPaymentAmount(String(due));
+                  }
+                }}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="fifo">Auto (Oldest bills first)</SelectItem>
+                    <SelectItem value="fifo">Auto (Opening Balance First, then Oldest Bills)</SelectItem>
                     {selectedPaymentLedger?.creditTransactions
-                      .filter(t => (t.balance_due || 0) > 0 && (paymentType === "OUT" ? t.type === "OUT" : t.type === "IN"))
-                      .map(t => (
-                        <SelectItem key={t.id} value={t.id}>
-                          Bill: ₹{(t.balance_due || 0).toLocaleString()} due ({new Date(t.date).toLocaleDateString()})
+                      .filter(t => !t.custom_data?.is_credit_settlement && (t.balance_due || 0) > 0 && (paymentType === "OUT" ? t.type === "OUT" : t.type === "IN"))
+                      .sort((a, b) => (isOpeningBalanceRecord(a) ? 0 : 1) - (isOpeningBalanceRecord(b) ? 0 : 1))
+                      .map(t => {
+                        const isOpenBal = isOpeningBalanceRecord(t);
+                        const bNo = t.reference || t.custom_data?.bill_number;
+                        return (
+                          <SelectItem key={t.id} value={t.id}>
+                            {isOpenBal ? "[OPENING BAL] " : (bNo ? `Bill #${bNo} — ` : "Bill — ")}
+                            ₹{(t.balance_due || 0).toLocaleString()} due ({new Date(t.date).toLocaleDateString()})
+                          </SelectItem>
+                        );
+                      })
+                    }
+                    {(selectedPaymentLedger?.openVouchers || [])
+                      .filter((v: any) => Number(v.balance_due) > 0 && (paymentType === "OUT" ? v.voucher_type === "purchase" : v.voucher_type === "sales"))
+                      .map((v: any) => (
+                        <SelectItem key={v.id} value={v.id}>
+                          [VOUCHER] #{v.voucher_number} — ₹{Number(v.balance_due).toLocaleString()} due ({new Date(v.voucher_date).toLocaleDateString()})
                         </SelectItem>
                       ))
                     }
@@ -1106,15 +1174,27 @@ export function Credits() {
               </div>
             </div>
 
-            {/* Notes */}
-            <div className="space-y-1.5">
-              <Label htmlFor="payNotes">Payment Reference / Notes</Label>
-              <Input 
-                id="payNotes"
-                placeholder="e.g. Month 1 installment, UPI Ref #9042, Cheque"
-                value={paymentNotes}
-                onChange={e => setPaymentNotes(e.target.value)}
-              />
+            {/* Bill Number & Notes */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="payBillNo">Bill / Receipt Number</Label>
+                <Input
+                  id="payBillNo"
+                  placeholder="e.g. INV-330 or RCP-001"
+                  value={paymentBillNumber}
+                  onChange={e => setPaymentBillNumber(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="payNotes">Payment Reference / Notes</Label>
+                <Input 
+                  id="payNotes"
+                  placeholder="e.g. UPI Ref #9042, Cheque, Opening Bal"
+                  value={paymentNotes}
+                  onChange={e => setPaymentNotes(e.target.value)}
+                />
+              </div>
             </div>
 
             <DialogFooter className="pt-3 border-t">
@@ -1228,17 +1308,18 @@ export function Credits() {
                 </div>
               )}
 
-              {/* SECTION A: INVOICES / BILLS (With Delete Option) */}
+              {/* SECTION A: INVOICES / BILLS (With Bill # & Delete Option) */}
               <div className="space-y-2 mt-4">
                 <h4 className="text-sm font-semibold flex items-center gap-1.5">
                   <FileText className="h-4 w-4 text-muted-foreground" />
-                  Credit Invoices & Bills
+                  Credit Invoices, Opening Balances &amp; Open Vouchers
                 </h4>
                 <div className="rounded border overflow-x-auto max-h-[220px]">
                   <Table className="text-xs">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Date</TableHead>
+                        <TableHead>Bill #</TableHead>
                         <TableHead>Type</TableHead>
                         <TableHead>Total Bill</TableHead>
                         <TableHead>Paid</TableHead>
@@ -1249,70 +1330,107 @@ export function Credits() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {selectedLedger.creditTransactions.filter(t => !t.custom_data?.is_credit_settlement).length === 0 ? (
+                      {selectedLedger.creditTransactions.filter(t => !t.custom_data?.is_credit_settlement).length === 0 && (selectedLedger.openVouchers || []).length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={8} className="text-center py-4 text-muted-foreground">
+                          <TableCell colSpan={9} className="text-center py-4 text-muted-foreground">
                             No bills found.
                           </TableCell>
                         </TableRow>
                       ) : (
-                        selectedLedger.creditTransactions
-                          .filter(t => !t.custom_data?.is_credit_settlement)
-                          .map(txn => {
-                            const total = txn.total_amount != null ? txn.total_amount : txn.amount;
-                            const paid = txn.paid_amount != null ? txn.paid_amount : txn.amount;
-                            const bal = txn.balance_due != null ? txn.balance_due : Math.max(0, total - paid);
-                            const isOverdue = txn.due_date && new Date(txn.due_date) < new Date() && bal > 0;
+                        <>
+                          {selectedLedger.creditTransactions
+                            .filter(t => !t.custom_data?.is_credit_settlement)
+                            .sort((a, b) => (isOpeningBalanceRecord(a) ? 0 : 1) - (isOpeningBalanceRecord(b) ? 0 : 1))
+                            .map(txn => {
+                              const total = txn.total_amount != null ? txn.total_amount : txn.amount;
+                              const paid = txn.paid_amount != null ? txn.paid_amount : txn.amount;
+                              const bal = txn.balance_due != null ? txn.balance_due : Math.max(0, total - paid);
+                              const isOverdue = txn.due_date && new Date(txn.due_date) < new Date() && bal > 0;
+                              const isOpenBal = isOpeningBalanceRecord(txn);
+                              const billNo = txn.reference || txn.custom_data?.bill_number;
 
-                            return (
-                              <TableRow key={txn.id}>
-                                <TableCell>{new Date(txn.date).toLocaleDateString()}</TableCell>
-                                <TableCell>
-                                  <Badge variant="outline" className={txn.type === "IN" ? "text-emerald-400 border-emerald-500/30" : "text-rose-400 border-rose-500/30"}>
-                                    {txn.type === "IN" ? "To Get" : "To Give"}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="font-medium">₹{total.toLocaleString()}</TableCell>
-                                <TableCell className="text-emerald-500">₹{paid.toLocaleString()}</TableCell>
-                                <TableCell className={`font-bold ${bal > 0 ? (txn.type === "OUT" ? "text-rose-400" : "text-amber-400") : "text-muted-foreground"}`}>
-                                  ₹{bal.toLocaleString()}
-                                </TableCell>
-                                <TableCell className={isOverdue ? "text-rose-400 font-semibold" : "text-muted-foreground"}>
-                                  {txn.due_date ? new Date(txn.due_date).toLocaleDateString() : "—"}
-                                </TableCell>
-                                <TableCell>
-                                  <Badge 
-                                    variant="outline" 
-                                    className={`text-[10px] ${
-                                      bal === 0 
-                                        ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10" 
-                                        : (isOverdue ? "border-rose-500/40 text-rose-400 bg-rose-500/10" : "border-amber-500/40 text-amber-400 bg-amber-500/10")
-                                    }`}
-                                  >
-                                    {bal === 0 ? "COMPLETED" : (isOverdue ? "OVERDUE" : "PARTIAL")}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="text-right">
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => handleDeleteBill(txn.id)}
-                                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                                    title="Delete this bill"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })
+                              return (
+                                <TableRow key={txn.id}>
+                                  <TableCell>{new Date(txn.date).toLocaleDateString()}</TableCell>
+                                  <TableCell className="font-mono font-semibold text-[11px]">
+                                    {isOpenBal ? (
+                                      <Badge variant="outline" className="border-amber-500/40 text-amber-300 bg-amber-500/10 text-[10px]">
+                                        {billNo || "OPENING BAL"}
+                                      </Badge>
+                                    ) : (
+                                      billNo || "—"
+                                    )}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge variant="outline" className={txn.type === "IN" ? "text-emerald-400 border-emerald-500/30" : "text-rose-400 border-rose-500/30"}>
+                                      {txn.type === "IN" ? "To Get" : "To Give"}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="font-medium">₹{total.toLocaleString()}</TableCell>
+                                  <TableCell className="text-emerald-500">₹{paid.toLocaleString()}</TableCell>
+                                  <TableCell className={`font-bold ${bal > 0 ? (txn.type === "OUT" ? "text-rose-400" : "text-amber-400") : "text-muted-foreground"}`}>
+                                    ₹{bal.toLocaleString()}
+                                  </TableCell>
+                                  <TableCell className={isOverdue ? "text-rose-400 font-semibold" : "text-muted-foreground"}>
+                                    {txn.due_date ? new Date(txn.due_date).toLocaleDateString() : "—"}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge 
+                                      variant="outline" 
+                                      className={`text-[10px] ${
+                                        bal === 0 
+                                          ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10" 
+                                          : (isOverdue ? "border-rose-500/40 text-rose-400 bg-rose-500/10" : "border-amber-500/40 text-amber-400 bg-amber-500/10")
+                                      }`}
+                                    >
+                                      {bal === 0 ? "COMPLETED" : (isOverdue ? "OVERDUE" : "PARTIAL")}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="text-right">
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => handleDeleteBill(txn.id)}
+                                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                      title="Delete this bill"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </Button>
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          {(selectedLedger.openVouchers || []).map((v: any) => (
+                            <TableRow key={v.id} className="bg-blue-500/5">
+                              <TableCell>{new Date(v.voucher_date).toLocaleDateString()}</TableCell>
+                              <TableCell className="font-mono font-semibold text-blue-300 text-[11px]">
+                                {v.voucher_number}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className={v.voucher_type === "sales" ? "text-emerald-400 border-emerald-500/30" : "text-rose-400 border-rose-500/30"}>
+                                  {v.voucher_type === "sales" ? "Sales Vch" : "Purchase Vch"}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="font-medium">₹{Number(v.total_amount).toLocaleString()}</TableCell>
+                              <TableCell className="text-emerald-500">₹{Number(v.paid_amount).toLocaleString()}</TableCell>
+                              <TableCell className="font-bold text-amber-400">₹{Number(v.balance_due).toLocaleString()}</TableCell>
+                              <TableCell className="text-muted-foreground">—</TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-400 bg-amber-500/10">
+                                  {(v.payment_status || "UNPAID").toUpperCase()}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right text-[10px] text-muted-foreground">Voucher</TableCell>
+                            </TableRow>
+                          ))}
+                        </>
                       )}
                     </TableBody>
                   </Table>
                 </div>
               </div>
 
-              {/* SECTION B: INSTALLMENT PAYMENTS TIMELINE (With Delete Option) */}
+              {/* SECTION B: INSTALLMENT PAYMENTS TIMELINE (With Bill # & Delete Option) */}
               <div className="space-y-2 mt-4">
                 <h4 className="text-sm font-semibold flex items-center gap-1.5">
                   <History className="h-4 w-4 text-muted-foreground" />
@@ -1323,6 +1441,7 @@ export function Credits() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Payment Date</TableHead>
+                        <TableHead>Bill #</TableHead>
                         <TableHead>Type</TableHead>
                         <TableHead>Amount</TableHead>
                         <TableHead>Notes</TableHead>
@@ -1332,7 +1451,7 @@ export function Credits() {
                     <TableBody>
                       {selectedLedger.paymentHistory.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={5} className="text-center py-4 text-muted-foreground">
+                          <TableCell colSpan={6} className="text-center py-4 text-muted-foreground">
                             No installment repayments logged yet.
                           </TableCell>
                         </TableRow>
@@ -1340,6 +1459,9 @@ export function Credits() {
                         selectedLedger.paymentHistory.map(p => (
                           <TableRow key={p.id}>
                             <TableCell>{new Date(p.payment_date).toLocaleDateString()}</TableCell>
+                            <TableCell className="font-mono font-semibold text-[11px] text-blue-300">
+                              {p.bill_number || "—"}
+                            </TableCell>
                             <TableCell>
                               <Badge variant="outline" className={p.payment_type === "IN" ? "text-emerald-400 border-emerald-500/30" : "text-rose-400 border-rose-500/30"}>
                                 {p.payment_type === "IN" ? "Collected" : "Disbursed"}
@@ -1365,6 +1487,66 @@ export function Credits() {
                           </TableRow>
                         ))
                       )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+
+              {/* SECTION C: UNIFIED ACCOUNT STATEMENT (Receipts, Cash Payments, Vouchers & TDS Cuts in One Account) */}
+              <div className="space-y-2 mt-4">
+                <h4 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Scale className="h-4 w-4 text-primary" />
+                  Unified Party Account Statement (Bills, Receipts, Cash/Bank Payments &amp; TDS Cuts)
+                </h4>
+                <div className="rounded border overflow-x-auto max-h-[220px]">
+                  <Table className="text-xs">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Voucher / Entry Type</TableHead>
+                        <TableHead>Bill #</TableHead>
+                        <TableHead>Particulars</TableHead>
+                        <TableHead className="text-right">Debit (Dr)</TableHead>
+                        <TableHead className="text-right">Credit (Cr)</TableHead>
+                        <TableHead className="text-right">Running Bal</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(selectedLedger.unifiedEntries || []).length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="text-center py-4 text-muted-foreground">
+                            No unified ledger movements found.
+                          </TableCell>
+                        </TableRow>
+                      ) : (() => {
+                        let running = 0;
+                        return (selectedLedger.unifiedEntries || []).map((entry) => {
+                          running = Math.round((running + entry.debit - entry.credit) * 100) / 100;
+                          return (
+                            <TableRow key={entry.id}>
+                              <TableCell>{new Date(entry.date).toLocaleDateString()}</TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className="text-[10px]">
+                                  {entry.sourceLabel}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="font-mono text-[11px]">{entry.billNumber || "—"}</TableCell>
+                              <TableCell className="max-w-[190px] truncate text-muted-foreground" title={entry.narration}>
+                                {entry.narration}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-emerald-400">
+                                {entry.debit > 0 ? `₹${entry.debit.toLocaleString()}` : "—"}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-rose-400">
+                                {entry.credit > 0 ? `₹${entry.credit.toLocaleString()}` : "—"}
+                              </TableCell>
+                              <TableCell className="text-right font-mono font-semibold">
+                                ₹{Math.abs(running).toLocaleString()} {running >= 0 ? "Dr" : "Cr"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        });
+                      })()}
                     </TableBody>
                   </Table>
                 </div>

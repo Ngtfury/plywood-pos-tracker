@@ -45,6 +45,7 @@ export function Inventory() {
 
   // Filters
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [brandFilter, setBrandFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [unitMode, setUnitMode] = useState<"sqft" | "sqm">("sqft");
 
@@ -238,20 +239,56 @@ export function Inventory() {
   const diffPieces = editNewPieces - editCurPieces;
   const diffOther = editNewOther - editCurOther;
 
+  const distinctBrands = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of stock) {
+      const b = (s.product_brand || "").trim();
+      if (b) set.add(b);
+    }
+    for (const p of products) {
+      const b = (p.brand || "").trim();
+      if (b) set.add(b);
+    }
+    return Array.from(set).sort();
+  }, [stock, products]);
+
   // Filtered Stock
   const filteredStock = useMemo(() => {
     return stock.filter((item) => {
       if (categoryFilter !== "ALL" && item.product_category !== categoryFilter) return false;
+      if (brandFilter !== "ALL") {
+        const b = (item.product_brand || "").trim();
+        if (brandFilter === "UNBRANDED" ? b !== "" : b !== brandFilter) return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchesName = item.product_name?.toLowerCase().includes(q);
+        const matchesBrand = item.product_brand?.toLowerCase().includes(q);
         const matchesSize = item.variant_size?.toLowerCase().includes(q);
         const matchesThick = item.variant_thickness?.toString().includes(q);
-        if (!matchesName && !matchesSize && !matchesThick) return false;
+        if (!matchesName && !matchesBrand && !matchesSize && !matchesThick) return false;
       }
       return true;
     });
-  }, [stock, categoryFilter, searchQuery]);
+  }, [stock, categoryFilter, brandFilter, searchQuery]);
+
+  // Brand-grouped Plywood & Stock Piece Summary (e.g. Brand A -> 30kg: X pcs, 34kg: Y pcs)
+  const brandStockGroups = useMemo(() => {
+    const groups = new Map<string, { brand: string; totalPcs: number; items: { id: string; label: string; pcs: number; unit: string }[] }>();
+    for (const row of filteredStock) {
+      const bName = (row.product_brand || "").trim() || "Standard / Unbranded";
+      if (!groups.has(bName)) groups.set(bName, { brand: bName, totalPcs: 0, items: [] });
+      const g = groups.get(bName)!;
+      const isPly = row.product_category === "plywood";
+      const isVen = row.product_category === "face_veneer" || row.product_category === "other_veneer";
+      const pcs = isPly ? Number(row.qty_sheets) || 0 : isVen ? Number(row.qty_pieces) || 0 : Number(row.qty_other) || 0;
+      const unitLabel = isPly || isVen ? "pcs" : (row.product_unit || "kg");
+      const varSuffix = row.variant_size ? ` (${row.variant_size}${row.variant_thickness ? ` ${row.variant_thickness}mm` : ""})` : "";
+      g.items.push({ id: row.id, label: `${row.product_name || "Item"}${varSuffix}`, pcs, unit: unitLabel });
+      if (isPly || isVen) g.totalPcs += pcs;
+    }
+    return Array.from(groups.values()).filter((g) => g.items.length > 0);
+  }, [filteredStock]);
 
   // Aggregate stats
   const totalSheets = useMemo(() => stock.reduce((acc, s) => acc + (Number(s.qty_sheets) || 0), 0), [stock]);
@@ -393,6 +430,21 @@ export function Inventory() {
               ))}
             </SelectContent>
           </Select>
+
+          <Select value={brandFilter} onValueChange={setBrandFilter}>
+            <SelectTrigger className="h-9 text-xs w-[170px]">
+              <SelectValue placeholder="Brand Filter" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All Brands</SelectItem>
+              {distinctBrands.map((b) => (
+                <SelectItem key={b} value={b}>
+                  Brand: {b}
+                </SelectItem>
+              ))}
+              <SelectItem value="UNBRANDED">Unbranded / Standard</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         {/* Units Switcher */}
@@ -417,20 +469,50 @@ export function Inventory() {
         </div>
       </div>
 
+      {/* Brand-Wise Stock Summary (Brand -> Item / Weight -> No. of Pieces) */}
+      {brandStockGroups.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {brandStockGroups.map((grp) => (
+            <Card key={grp.brand} className="border-border/70 bg-card/60">
+              <CardHeader className="py-3 px-4 flex flex-row items-center justify-between border-b border-border/50">
+                <div>
+                  <CardTitle className="text-sm font-bold text-amber-300">{grp.brand}</CardTitle>
+                  <p className="text-[11px] text-muted-foreground">{grp.items.length} stock SKU(s)</p>
+                </div>
+                <Badge variant="outline" className="font-mono text-xs border-blue-500/40 text-blue-300 bg-blue-500/10">
+                  {grp.totalPcs.toLocaleString()} pcs
+                </Badge>
+              </CardHeader>
+              <CardContent className="py-2.5 px-4 space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                {grp.items.map((it) => (
+                  <div key={it.id} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-muted-foreground">{it.label}</span>
+                    <span className="font-mono font-semibold text-foreground shrink-0">
+                      {it.pcs.toLocaleString()} {it.unit}
+                    </span>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
       {/* Inventory Stock Table */}
       <Card>
         <CardContent className="p-0">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Product</TableHead>
+                <TableHead>Brand</TableHead>
+                <TableHead>Product / Weight</TableHead>
                 <TableHead>Category</TableHead>
                 <TableHead>Size (ft)</TableHead>
                 <TableHead>Thickness</TableHead>
-                <TableHead className="text-right">Sheets</TableHead>
+                <TableHead className="text-right">Pieces (Plywood)</TableHead>
                 <TableHead className="text-right">{unitMode === "sqft" ? "Total Sq.Ft" : "Total Sq.M"}</TableHead>
-                <TableHead className="text-right">Pieces</TableHead>
-                <TableHead className="text-right">Other Qty</TableHead>
+                <TableHead className="text-right">Veneer / Film Pcs</TableHead>
+                <TableHead className="text-right">Glue / Other Qty</TableHead>
                 <TableHead>Entity</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right w-[90px]">Actions</TableHead>
@@ -439,7 +521,7 @@ export function Inventory() {
             <TableBody>
               {filteredStock.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={12} className="text-center py-8 text-muted-foreground text-sm">
                     No stock records match the selected filter. Click "Add / Adjust Stock" to record initial inventory.
                   </TableCell>
                 </TableRow>
@@ -454,6 +536,15 @@ export function Inventory() {
 
                   return (
                     <TableRow key={row.id}>
+                      <TableCell>
+                        {row.product_brand ? (
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-300 bg-amber-500/10 text-[11px]">
+                            {row.product_brand}
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell className="font-semibold">{row.product_name || "—"}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={getCategoryBadgeClass(row.product_category)}>
@@ -464,17 +555,19 @@ export function Inventory() {
                       <TableCell className="font-mono text-xs">
                         {row.variant_thickness ? `${row.variant_thickness} mm` : "—"}
                       </TableCell>
-                      <TableCell className="text-right font-medium">
-                        {isPlywood ? Number(row.qty_sheets).toLocaleString() : "—"}
+                      <TableCell className="text-right font-mono font-semibold text-blue-300">
+                        {isPlywood ? `${Number(row.qty_sheets).toLocaleString()} pcs` : "—"}
                       </TableCell>
                       <TableCell className="text-right font-medium text-emerald-400">
                         {isPlywood ? displayArea : "—"}
                       </TableCell>
-                      <TableCell className="text-right font-medium">
-                        {isVeneer ? Number(row.qty_pieces).toLocaleString() : "—"}
+                      <TableCell className="text-right font-mono font-medium">
+                        {isVeneer ? `${Number(row.qty_pieces).toLocaleString()} pcs` : "—"}
                       </TableCell>
-                      <TableCell className="text-right text-muted-foreground">
-                        {!isPlywood && !isVeneer && Number(row.qty_other) > 0 ? Number(row.qty_other).toLocaleString() : "—"}
+                      <TableCell className="text-right text-muted-foreground font-mono">
+                        {!isPlywood && !isVeneer && Number(row.qty_other) > 0
+                          ? `${Number(row.qty_other).toLocaleString()} ${row.product_unit || "kg"}`
+                          : "—"}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {row.business_entity_name || "Consolidated"}
@@ -529,7 +622,7 @@ export function Inventory() {
                   <SelectContent>
                     {products.map((p) => (
                       <SelectItem key={p.id} value={p.id}>
-                        {p.name} ({p.category})
+                        {p.brand ? `[${p.brand}] ` : ""}{p.name} ({p.category})
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -575,7 +668,7 @@ export function Inventory() {
               <div className="p-3 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <Label className="text-xs">Sheets Count *</Label>
+                    <Label className="text-xs">No. of Pieces / Sheets *</Label>
                     <Input
                       type="number"
                       placeholder="e.g. 100"
@@ -697,7 +790,7 @@ export function Inventory() {
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <Label className="text-xs font-semibold">Sheets Count *</Label>
+                        <Label className="text-xs font-semibold">No. of Pieces / Sheets *</Label>
                         <span className="text-[11px] text-muted-foreground">Current: {editCurSheets}</span>
                       </div>
                       <Input

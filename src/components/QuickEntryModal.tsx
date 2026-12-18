@@ -30,11 +30,12 @@ import {
   CustomFieldDef, 
   Transaction 
 } from "@/lib/db/queries";
-import { getBankAccounts, getEmployees } from "@/lib/db/accounting";
-import { getErpSettings } from "@/lib/db/inventory";
-import type { BankAccount, Employee } from "@/lib/db/erp";
+import { getBankAccounts, getEmployees, getPartyCreditWarning } from "@/lib/db/accounting";
+import { getErpSettings, getProducts, getProductVariants, getStockBalances, postStockMovement } from "@/lib/db/inventory";
+import { getSqftPerSheet } from "@/lib/db/erp";
+import type { BankAccount, Employee, Product, ProductVariant, StockBalance, PartyCreditWarning } from "@/lib/db/erp";
 import { useStore } from "@/store";
-import { CreditCard, Calendar, AlertCircle, Wallet, Landmark, Users, Check } from "lucide-react";
+import { CreditCard, Calendar, AlertCircle, Wallet, Landmark, Users, Check, Package, AlertTriangle } from "lucide-react";
 import { IosSpinner } from "@/components/ui/IosSpinner";
 
 interface SavedLabourSheetSummary {
@@ -159,6 +160,19 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [includeLabourDetails, setIncludeLabourDetails] = useState(false);
   const [savedLabourSheet, setSavedLabourSheet] = useState<SavedLabourSheetSummary | null>(null);
 
+  // Item, Brand, Stock, Quantity & Bill Number fields
+  const [billNumber, setBillNumber] = useState("");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
+  const [brandFilter, setBrandFilter] = useState("ALL");
+  const [productId, setProductId] = useState("none");
+  const [variantId, setVariantId] = useState("none");
+  const [quantity, setQuantity] = useState("");
+  const [itemUnit, setItemUnit] = useState("pcs");
+  const [adjustStockOnSave, setAdjustStockOnSave] = useState(true);
+  const [partyWarning, setPartyWarning] = useState<PartyCreditWarning | null>(null);
+
   const [categories, setCategories] = useState<Category[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
@@ -175,10 +189,13 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     getEntities().then(setEntities).catch(console.error);
     getCustomFields().then(setCustomFields).catch(console.error);
     getBankAccounts().then(setBankAccounts).catch(console.error);
+    getProducts().then(setProducts).catch(console.error);
+    getProductVariants().then(setVariants).catch(console.error);
+    getStockBalances(selectedEntityId || undefined).then(setStockBalances).catch(console.error);
     if (type === "OUT") {
       getEmployees().then(setEmployees).catch(console.error);
     }
-  }, [type, refreshTrigger]);
+  }, [type, refreshTrigger, selectedEntityId]);
 
   // Load active company's live current balance
   useEffect(() => {
@@ -206,6 +223,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setNotes(initialTransaction?.notes || "");
       setNotesManuallyEdited(Boolean(initialTransaction?.notes));
       setCustomData(initialTransaction?.custom_data || {});
+      setBillNumber(initialTransaction?.reference || payment.bill_number || "");
+      setBrandFilter(payment.brand || "ALL");
+      setProductId(initialTransaction?.product_id || "none");
+      setVariantId(payment.variant_id || "none");
+      setQuantity(initialTransaction?.quantity != null ? String(initialTransaction.quantity) : "");
+      setItemUnit(payment.unit || "pcs");
+      setAdjustStockOnSave(!initialTransaction);
+      setPartyWarning(null);
       setIsCredit(false);
       setTotalBillAmount("");
       setPaidNowAmount("");
@@ -273,6 +298,38 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   }, [isOpen, type, date]);
 
   const activeEmployees = employees.filter((e) => e.is_active !== false);
+  const selectedProductObj = products.find((p) => p.id === productId);
+  const productVariants = variants.filter((v) => v.product_id === productId);
+  const selectedVariantObj = productVariants.find((v) => v.id === variantId);
+
+  const distinctBrands = Array.from(
+    new Set(products.map((p) => (p.brand || "").trim()).filter(Boolean))
+  ).sort();
+
+  const filteredProductsForPicker = products.filter((p) => {
+    if (brandFilter === "ALL") return true;
+    return (p.brand || "").trim() === brandFilter;
+  });
+
+  const getAvailableStockForProduct = (pid: string, vid?: string) => {
+    const matches = stockBalances.filter((s) => s.product_id === pid && (!vid || vid === "none" || s.variant_id === vid));
+    const sheets = matches.reduce((sum, s) => sum + (Number(s.qty_sheets) || 0), 0);
+    const pcs = matches.reduce((sum, s) => sum + (Number(s.qty_pieces) || 0), 0);
+    const other = matches.reduce((sum, s) => sum + (Number(s.qty_other) || 0), 0);
+    return { sheets, pcs, other, display: sheets > 0 ? sheets : (pcs > 0 ? pcs : other) };
+  };
+
+  const currentItemStock = productId !== "none" ? getAvailableStockForProduct(productId, variantId) : null;
+
+  useEffect(() => {
+    if (!isOpen || !entityId || entityId === "none") {
+      setPartyWarning(null);
+      return;
+    }
+    getPartyCreditWarning(entityId, isCredit ? calcBalanceDue : 0)
+      .then(setPartyWarning)
+      .catch(() => setPartyWarning(null));
+  }, [isOpen, entityId, isCredit, calcBalanceDue]);
   const selectedEntity = entities.find((e) => e.id === entityId);
   const selectedCategory = categories.find((c) => c.id === categoryId);
   const isContractorEntity = type === "OUT" && isContractorLikeEntity(selectedEntity);
@@ -404,9 +461,64 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         return;
       }
     }
-    
+
+    const qtyNum = parseFloat(quantity) || 0;
+    const pickedProd = productId !== "none" ? selectedProductObj : undefined;
+    const pickedVariant = variantId !== "none" ? selectedVariantObj : undefined;
+
+    if (!initialTransaction && adjustStockOnSave && pickedProd && qtyNum > 0) {
+      if (!selectedEntityId) {
+        setValidationError("Select an Operating Business Entity at the top to adjust stock for this item, or uncheck automatic stock update.");
+        return;
+      }
+      if (type === "IN" && currentItemStock && qtyNum > currentItemStock.display) {
+        setValidationError(`Insufficient stock for ${pickedProd.name}! Available: ${currentItemStock.display}, Requested: ${qtyNum}.`);
+        return;
+      }
+    }
+
+    if (partyWarning && isCredit && calcBalanceDue > 0 && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit)) {
+      const ok = window.confirm(
+        `CREDIT WARNING for ${partyWarning.partyName}:\n` +
+        (partyWarning.hasOverdueWarning ? `• ${partyWarning.overdueCount} bill(s) overdue (max ${partyWarning.maxOverdueDays} days; limit ${partyWarning.creditPeriodDays} days)\n` : "") +
+        (partyWarning.exceedsCreditLimit ? `• New due balance exceeds ₹${partyWarning.creditLimit?.toLocaleString("en-IN")} credit limit!\n` : "") +
+        `\nProceed anyway?`
+      );
+      if (!ok) return;
+    }
+
     setLoading(true);
     try {
+      const itemCustomMeta = {
+        bill_number: billNumber.trim() || null,
+        product_name: pickedProd ? pickedProd.name : null,
+        brand: pickedProd?.brand || (brandFilter !== "ALL" ? brandFilter : null),
+        variant_id: pickedVariant?.id || null,
+        variant_label: pickedVariant ? `${pickedVariant.size || ""}${pickedVariant.thickness ? ` ${pickedVariant.thickness}mm` : ""}`.trim() : null,
+        unit: qtyNum > 0 ? itemUnit : null,
+      };
+
+      if (!initialTransaction && adjustStockOnSave && pickedProd && qtyNum > 0 && selectedEntityId) {
+        const sqftPerSheet = pickedVariant?.size
+          ? (pickedVariant.sqft_per_sheet || getSqftPerSheet(pickedVariant.size) || 32)
+          : 32;
+        const isVeneer = pickedProd.category === "face_veneer" || pickedProd.category === "other_veneer";
+        const isOtherMeasure = pickedProd.category === "wood" || pickedProd.category === "gum_resin" || pickedProd.category === "other";
+        await postStockMovement({
+          business_entity_id: selectedEntityId,
+          product_id: pickedProd.id,
+          variant_id: pickedVariant?.id || null,
+          movement_type: type === "IN" ? "sale" : "purchase",
+          qty_sheets: !isVeneer && !isOtherMeasure ? qtyNum : 0,
+          qty_sqft: !isVeneer && !isOtherMeasure ? qtyNum * sqftPerSheet : 0,
+          qty_pieces: isVeneer ? qtyNum : 0,
+          qty_other: isOtherMeasure ? qtyNum : 0,
+          reference_type: "manual",
+          narration: `Quick ${type === "IN" ? "Income" : "Expense"}${billNumber.trim() ? ` #${billNumber.trim()}` : ""}: ${pickedProd.name}`,
+          movement_date: date + "T12:00:00Z",
+        });
+      }
+
       if (isCredit) {
         const total = parseFloat(totalBillAmount) || 0;
         const paid = parseFloat(paidNowAmount) || 0;
@@ -426,12 +538,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           category_id: categoryId,
           entity_id: entityId === "none" ? null : entityId,
           business_entity_id: selectedEntityId || initialTransaction?.business_entity_id || null,
-          product_id: null,
-          quantity: null,
-          description: null,
+          product_id: pickedProd?.id || null,
+          quantity: qtyNum > 0 ? qtyNum : null,
+          reference: billNumber.trim() || null,
+          description: pickedProd ? `${pickedProd.brand ? `[${pickedProd.brand}] ` : ""}${pickedProd.name}` : null,
           notes,
           custom_data: {
             ...customData,
+            ...itemCustomMeta,
             payment_method: paid > 0 ? paymentMode : null,
             cash_amount: paid > 0 ? receivedCash : 0,
             bank_amount: paid > 0 ? receivedBank : 0,
@@ -468,12 +582,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           category_id: categoryId,
           entity_id: entityId === "none" ? null : entityId,
           business_entity_id: selectedEntityId || initialTransaction?.business_entity_id || null,
-          product_id: null,
-          quantity: null,
-          description: null,
+          product_id: pickedProd?.id || null,
+          quantity: qtyNum > 0 ? qtyNum : null,
+          reference: billNumber.trim() || null,
+          description: pickedProd ? `${pickedProd.brand ? `[${pickedProd.brand}] ` : ""}${pickedProd.name}` : null,
           notes,
           custom_data: {
             ...customData,
+            ...itemCustomMeta,
             payment_method: paymentMode,
             cash_amount: receivedCash,
             bank_amount: receivedBank,
@@ -498,8 +614,9 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       }
       triggerRefresh();
       onClose();
-    } catch (error) {
+    } catch (error: any) {
       console.error("Failed to add transaction", error);
+      setValidationError(error?.message || "Failed to save transaction.");
     } finally {
       setLoading(false);
     }
@@ -906,6 +1023,149 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             </div>
           )}
 
+          {/* Bill Number, Brand Filter, Item/Stock & Quantity Block */}
+          <div className="rounded-lg border border-border/80 bg-muted/20 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold flex items-center gap-1.5 text-foreground">
+                <Package className="h-3.5 w-3.5 text-sky-400" />
+                Bill #, Item, Brand &amp; Quantity
+              </span>
+              {currentItemStock && (
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  Live Stock: {currentItemStock.display.toLocaleString()} {itemUnit}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="billNumber" className="text-xs">Bill Number / Invoice #</Label>
+                <Input
+                  id="billNumber"
+                  placeholder="e.g. INV-330 or BILL-01"
+                  value={billNumber}
+                  onChange={(e) => setBillNumber(e.currentTarget.value)}
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">Brand Filter</Label>
+                <Select value={brandFilter} onValueChange={(val) => {
+                  setBrandFilter(val);
+                  if (productId !== "none" && val !== "ALL" && (selectedProductObj?.brand || "").trim() !== val) {
+                    setProductId("none");
+                    setVariantId("none");
+                  }
+                }}>
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="All Brands" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All Brands</SelectItem>
+                    {distinctBrands.map((b) => (
+                      <SelectItem key={b} value={b}>{b}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="qtyInput" className="text-xs">Quantity ({itemUnit})</Label>
+                <div className="flex gap-1.5">
+                  <Input
+                    id="qtyInput"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 50"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.currentTarget.value)}
+                    className="h-9 text-xs"
+                  />
+                  <Select value={itemUnit} onValueChange={setItemUnit}>
+                    <SelectTrigger className="h-9 w-24 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pcs">pcs</SelectItem>
+                      <SelectItem value="sheets">sheets</SelectItem>
+                      <SelectItem value="sqft">sqft</SelectItem>
+                      <SelectItem value="kg">kg</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Select Item &amp; Stock (Optional)</Label>
+                <Select value={productId} onValueChange={(val) => {
+                  setProductId(val);
+                  setVariantId("none");
+                  if (val !== "none") {
+                    const prod = products.find((p) => p.id === val);
+                    if (prod?.unit) setItemUnit(prod.unit);
+                  }
+                }}>
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select product / stock item..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">-- No Stock Item --</SelectItem>
+                    {filteredProductsForPicker.map((p) => {
+                      const stk = getAvailableStockForProduct(p.id);
+                      return (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.brand ? `[${p.brand}] ` : ""}{p.name} — Stock: {stk.display.toLocaleString()} {p.unit}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {productId !== "none" && productVariants.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Size / Thickness Variant</Label>
+                  <Select value={variantId} onValueChange={setVariantId}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue placeholder="Select variant..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">-- All / Unspecified Variant --</SelectItem>
+                      {productVariants.map((v) => {
+                        const vStk = getAvailableStockForProduct(productId, v.id);
+                        return (
+                          <SelectItem key={v.id} value={v.id}>
+                            {v.size || "Std"}{v.thickness ? ` · ${v.thickness}mm` : ""} (Stock: {vStk.display.toLocaleString()})
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+
+            {!initialTransaction && productId !== "none" && (parseFloat(quantity) || 0) > 0 && (
+              <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={adjustStockOnSave}
+                  onChange={(e) => setAdjustStockOnSave(e.target.checked)}
+                  className="rounded border-border accent-sky-500"
+                />
+                <span>
+                  {type === "IN"
+                    ? "Automatically deduct this quantity from Stock Balance"
+                    : "Automatically add this quantity to Stock Balance (Purchase)"}
+                </span>
+              </label>
+            )}
+          </div>
+
           {/* Date & Entity Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
@@ -942,6 +1202,27 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 </SelectContent>
               </Select>
             </div>
+
+            {partyWarning && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit) && (
+              <div className="sm:col-span-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-rose-300">
+                    Credit Warning Signal — {partyWarning.partyName}
+                  </p>
+                  {partyWarning.hasOverdueWarning && (
+                    <p>
+                      • {partyWarning.overdueCount} unpaid bill(s) exceed {partyWarning.creditPeriodDays}-day credit period (max {partyWarning.maxOverdueDays} days overdue).
+                    </p>
+                  )}
+                  {partyWarning.exceedsCreditLimit && partyWarning.creditLimit != null && (
+                    <p>
+                      • Open balance ₹{partyWarning.openCreditBalance.toLocaleString("en-IN")} + this bill ₹{calcBalanceDue.toLocaleString("en-IN")} exceeds Credit Limit of ₹{partyWarning.creditLimit.toLocaleString("en-IN")}!
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {type === "OUT" && !isContractorEntity && !isLabourCategory && (
               <div className="sm:col-span-2 flex items-center justify-between px-3 py-2 rounded-lg border border-border/60 bg-muted/20">

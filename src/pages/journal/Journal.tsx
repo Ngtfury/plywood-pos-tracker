@@ -19,7 +19,8 @@ import {
 import {
   BookOpen, PlusCircle, Trash2, CheckCircle2, AlertCircle, Ban, ChevronDown, ChevronRight, Pencil
 } from "lucide-react";
-import type { JournalEntry, Account } from "@/lib/db/erp";
+import type { JournalEntry, Account, Voucher } from "@/lib/db/erp";
+import { formatTdsJournalReference, formatTdsJournalTag } from "@/lib/db/erp";
 import {
   getJournalEntries,
   insertJournalEntry,
@@ -27,7 +28,12 @@ import {
   cancelJournalEntry,
   deleteJournalEntry,
   getAccounts,
+  getVouchers,
+  applyVoucherSettlement,
+  ensureTdsAccounts,
 } from "@/lib/db/accounting";
+import { getEntities, getTransactions, Entity, Transaction } from "@/lib/db/queries";
+import { getSupabase } from "@/lib/supabase";
 
 interface FormJournalLine {
   id: string;
@@ -65,12 +71,26 @@ export function Journal() {
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [entities, setEntities] = useState<Entity[]>([]);
+  const [vouchersList, setVouchersList] = useState<Voucher[]>([]);
+  const [creditTxnsList, setCreditTxnsList] = useState<Transaction[]>([]);
+  const [tdsAccounts, setTdsAccounts] = useState<{ tdsPayableId: string; tdsReceivableId: string }>({
+    tdsPayableId: "acc_tds_payable",
+    tdsReceivableId: "acc_tds_receivable",
+  });
   const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
 
   // Modal State
   const [dialogOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingJournal, setEditingJournal] = useState<JournalEntry | null>(null);
+  const [journalMode, setJournalMode] = useState<"manual" | "tds">("manual");
+  const [tdsKind, setTdsKind] = useState<"purchase" | "sales">("purchase");
+  const [tdsPartyId, setTdsPartyId] = useState("");
+  const [tdsBillKey, setTdsBillKey] = useState("");
+  const [tdsRatePct, setTdsRatePct] = useState("1");
+  const [tdsBaseAmount, setTdsBaseAmount] = useState("");
+  const [tdsAmount, setTdsAmount] = useState("");
   const [entryDate, setEntryDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [reference, setReference] = useState("");
   const [narration, setNarration] = useState("");
@@ -78,13 +98,23 @@ export function Journal() {
 
   const loadData = () => {
     setLoading(true);
-    Promise.all([
-      getJournalEntries({ businessEntityId: selectedEntityId || undefined }),
-      getAccounts(),
-    ])
-      .then(([jList, accList]) => {
+    ensureTdsAccounts()
+      .then((tdsAccs) => {
+        setTdsAccounts(tdsAccs);
+        return Promise.all([
+          getJournalEntries({ businessEntityId: selectedEntityId || undefined }),
+          getAccounts(),
+          getEntities(),
+          getVouchers({ businessEntityId: selectedEntityId || undefined }),
+          getTransactions(),
+        ]);
+      })
+      .then(([jList, accList, entList, vList, txnList]) => {
         setEntries(jList);
         setAccounts(accList);
+        setEntities(entList);
+        setVouchersList(vList.filter((v) => v.status === "posted" && (v.voucher_type === "purchase" || v.voucher_type === "sales")));
+        setCreditTxnsList(txnList.filter((t) => !t.custom_data?.is_credit_settlement && (t.total_amount || t.amount) > 0));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -96,12 +126,130 @@ export function Journal() {
     setExpandedEntries((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const tdsBillOptions = useMemo(() => {
+    const targetVType = tdsKind === "purchase" ? "purchase" : "sales";
+    const targetTType = tdsKind === "purchase" ? "OUT" : "IN";
+
+    const vOpts = vouchersList
+      .filter((v) => v.voucher_type === targetVType && (!tdsPartyId || v.party_entity_id === tdsPartyId))
+      .map((v) => ({
+        key: `voucher:${v.id}`,
+        id: v.id,
+        source: "voucher" as const,
+        partyId: v.party_entity_id || "",
+        partyName: v.party_entity_name || entities.find((e) => e.id === v.party_entity_id)?.name || "Party",
+        billNumber: v.voucher_number,
+        baseAmount: Number(v.subtotal || v.total_amount || 0),
+        balanceDue: Number(v.balance_due || 0),
+        date: v.voucher_date,
+      }));
+
+    const tOpts = creditTxnsList
+      .filter((t) => t.type === targetTType && (!tdsPartyId || t.entity_id === tdsPartyId) && t.entity_id)
+      .map((t) => ({
+        key: `transaction:${t.id}`,
+        id: t.id,
+        source: "transaction" as const,
+        partyId: t.entity_id || "",
+        partyName: t.entity_name || entities.find((e) => e.id === t.entity_id)?.name || "Party",
+        billNumber: t.reference || t.custom_data?.bill_number || (t.custom_data?.is_opening_balance ? "OPENING BAL" : `TXN-${t.id.slice(-4)}`),
+        baseAmount: Number(t.total_amount || t.amount || 0),
+        balanceDue: Number(t.balance_due || 0),
+        date: t.date,
+      }));
+
+    return [...vOpts, ...tOpts].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [tdsKind, tdsPartyId, vouchersList, creditTxnsList, entities]);
+
+  const applyTdsTemplateLines = (
+    kind: "purchase" | "sales",
+    partyName: string,
+    billNo: string,
+    tdsAmtNum: number,
+    metaTag: string
+  ) => {
+    if (tdsAmtNum <= 0) return;
+    if (kind === "purchase") {
+      setLines([
+        {
+          id: `jl_${Date.now()}_d`,
+          account_id: "acc_payable",
+          debit_amount: tdsAmtNum,
+          credit_amount: 0,
+          narration: `TDS Cut on Purchase Bill ${billNo} (${partyName})`,
+        },
+        {
+          id: `jl_${Date.now()}_c`,
+          account_id: tdsAccounts.tdsPayableId,
+          debit_amount: 0,
+          credit_amount: tdsAmtNum,
+          narration: `TDS Payable — ${billNo}`,
+        },
+      ]);
+      setNarration(`TDS deducted against Purchase Bill ${billNo} (${partyName}) ${metaTag}`);
+    } else {
+      setLines([
+        {
+          id: `jl_${Date.now()}_d`,
+          account_id: tdsAccounts.tdsReceivableId,
+          debit_amount: tdsAmtNum,
+          credit_amount: 0,
+          narration: `TDS Cut by ${partyName} on Sales Bill ${billNo}`,
+        },
+        {
+          id: `jl_${Date.now()}_c`,
+          account_id: "acc_receivable",
+          debit_amount: 0,
+          credit_amount: tdsAmtNum,
+          narration: `Sales Receivable TDS Adjustment — ${billNo}`,
+        },
+      ]);
+      setNarration(`TDS Receivable against Sales Bill ${billNo} (${partyName}) ${metaTag}`);
+    }
+  };
+
+  const handleTdsBillSelect = (billKey: string) => {
+    setTdsBillKey(billKey);
+    const opt = tdsBillOptions.find((b) => b.key === billKey);
+    if (!opt) return;
+    if (opt.partyId) setTdsPartyId(opt.partyId);
+    setTdsBaseAmount(String(opt.baseAmount));
+    const rate = parseFloat(tdsRatePct) || 0;
+    const calcTds = Math.round(((opt.baseAmount * rate) / 100) * 100) / 100;
+    setTdsAmount(calcTds > 0 ? String(calcTds) : "");
+    const refStr = formatTdsJournalReference({
+      kind: tdsKind,
+      partyId: opt.partyId,
+      partyName: opt.partyName,
+      billId: opt.id,
+      billNumber: opt.billNumber,
+      billSource: opt.source,
+    });
+    setReference(refStr);
+    const tag = formatTdsJournalTag({
+      kind: tdsKind,
+      partyId: opt.partyId,
+      partyName: opt.partyName,
+      billId: opt.id,
+      billNumber: opt.billNumber,
+      billSource: opt.source,
+    });
+    if (calcTds > 0) applyTdsTemplateLines(tdsKind, opt.partyName, opt.billNumber, calcTds, tag);
+  };
+
   const openNewJournal = () => {
     if (!selectedEntityId) {
       alert("Please select an Operating Business Entity from the top header.");
       return;
     }
     setEditingJournal(null);
+    setJournalMode("manual");
+    setTdsKind("purchase");
+    setTdsPartyId("");
+    setTdsBillKey("");
+    setTdsRatePct("1");
+    setTdsBaseAmount("");
+    setTdsAmount("");
     setEntryDate(new Date().toISOString().split("T")[0]);
     setReference("");
     setNarration("");
@@ -207,6 +355,32 @@ export function Journal() {
           narration: narration.trim(),
           lines: payloadLines,
         });
+
+        // If TDS against Purchase/Sales bill, automatically reduce the open bill balance
+        if (journalMode === "tds" && tdsBillKey) {
+          const pickedOpt = tdsBillOptions.find((b) => b.key === tdsBillKey);
+          const settleAmt = totalDebit;
+          if (pickedOpt && settleAmt > 0) {
+            if (pickedOpt.source === "voucher") {
+              await applyVoucherSettlement(pickedOpt.id, settleAmt);
+            } else {
+              const supabase = getSupabase();
+              const { data: txRows } = await supabase.from("transactions").select("*").eq("id", pickedOpt.id).limit(1);
+              if (txRows && txRows.length > 0) {
+                const txn = txRows[0];
+                const total = Number(txn.total_amount ?? txn.amount) || 0;
+                const curPaid = Number(txn.paid_amount ?? 0);
+                const newPaid = Math.min(total, Math.round((curPaid + settleAmt) * 100) / 100);
+                const newBal = Math.max(0, Math.round((total - newPaid) * 100) / 100);
+                await supabase.from("transactions").update({
+                  paid_amount: newPaid,
+                  balance_due: newBal,
+                  credit_status: newBal <= 0 ? "PAID" : "PARTIAL",
+                }).eq("id", txn.id);
+              }
+            }
+          }
+        }
       }
 
       triggerRefresh();
@@ -489,6 +663,148 @@ export function Journal() {
             </DialogHeader>
 
             <div className="space-y-4 py-3 text-xs">
+              {!editingJournal && (
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-muted border">
+                  <button
+                    type="button"
+                    onClick={() => setJournalMode("manual")}
+                    className={`py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
+                      journalMode === "manual" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Standard General Journal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJournalMode("tds")}
+                    className={`py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
+                      journalMode === "tds" ? "bg-amber-600 shadow text-white" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    TDS Against Purchase / Sales Bill
+                  </button>
+                </div>
+              )}
+
+              {journalMode === "tds" && !editingJournal && (
+                <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-500/5 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-semibold">TDS Direction</Label>
+                      <Select
+                        value={tdsKind}
+                        onValueChange={(v: "purchase" | "sales") => {
+                          setTdsKind(v);
+                          setTdsBillKey("");
+                        }}
+                      >
+                        <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="purchase">TDS on Purchase Bill (Deducted by Us)</SelectItem>
+                          <SelectItem value="sales">TDS on Sales Bill (Cut by Customer)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-semibold">Party (Supplier / Customer)</Label>
+                      <Select
+                        value={tdsPartyId || "ALL"}
+                        onValueChange={(v) => {
+                          setTdsPartyId(v === "ALL" ? "" : v);
+                          setTdsBillKey("");
+                        }}
+                      >
+                        <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="All Parties" /></SelectTrigger>
+                        <SelectContent searchable searchPlaceholder="Search party...">
+                          <SelectItem value="ALL">-- All Parties --</SelectItem>
+                          {entities.map((ent) => (
+                            <SelectItem key={ent.id} value={ent.id}>{ent.name} ({ent.type})</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-semibold">
+                      Select {tdsKind === "purchase" ? "Purchase Bill" : "Sales Bill"} *
+                    </Label>
+                    <Select value={tdsBillKey} onValueChange={handleTdsBillSelect}>
+                      <SelectTrigger className="h-8 text-xs bg-background"><SelectValue placeholder="Pick bill to deduct/record TDS against..." /></SelectTrigger>
+                      <SelectContent searchable searchPlaceholder="Search bill # or party...">
+                        {tdsBillOptions.map((opt) => (
+                          <SelectItem key={opt.key} value={opt.key}>
+                            {opt.billNumber} • {opt.partyName} • Total ₹{opt.baseAmount.toLocaleString()} (Due ₹{opt.balanceDue.toLocaleString()})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">Bill Base Amt (₹)</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={tdsBaseAmount}
+                        onChange={(e) => {
+                          const base = e.target.value;
+                          setTdsBaseAmount(base);
+                          const calc = Math.round(((parseFloat(base) || 0) * (parseFloat(tdsRatePct) || 0) / 100) * 100) / 100;
+                          setTdsAmount(calc > 0 ? String(calc) : "");
+                          const opt = tdsBillOptions.find((b) => b.key === tdsBillKey);
+                          if (calc > 0 && opt) {
+                            const tag = formatTdsJournalTag({ kind: tdsKind, partyId: opt.partyId, partyName: opt.partyName, billId: opt.id, billNumber: opt.billNumber, billSource: opt.source });
+                            applyTdsTemplateLines(tdsKind, opt.partyName, opt.billNumber, calc, tag);
+                          }
+                        }}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">TDS Rate %</Label>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        value={tdsRatePct}
+                        onChange={(e) => {
+                          const rate = e.target.value;
+                          setTdsRatePct(rate);
+                          const calc = Math.round(((parseFloat(tdsBaseAmount) || 0) * (parseFloat(rate) || 0) / 100) * 100) / 100;
+                          setTdsAmount(calc > 0 ? String(calc) : "");
+                          const opt = tdsBillOptions.find((b) => b.key === tdsBillKey);
+                          if (calc > 0 && opt) {
+                            const tag = formatTdsJournalTag({ kind: tdsKind, partyId: opt.partyId, partyName: opt.partyName, billId: opt.id, billNumber: opt.billNumber, billSource: opt.source });
+                            applyTdsTemplateLines(tdsKind, opt.partyName, opt.billNumber, calc, tag);
+                          }
+                        }}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">TDS Cut Amount (₹)</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={tdsAmount}
+                        onChange={(e) => {
+                          const amtStr = e.target.value;
+                          setTdsAmount(amtStr);
+                          const num = parseFloat(amtStr) || 0;
+                          const opt = tdsBillOptions.find((b) => b.key === tdsBillKey);
+                          if (num > 0 && opt) {
+                            const tag = formatTdsJournalTag({ kind: tdsKind, partyId: opt.partyId, partyName: opt.partyName, billId: opt.id, billNumber: opt.billNumber, billSource: opt.source });
+                            applyTdsTemplateLines(tdsKind, opt.partyName, opt.billNumber, num, tag);
+                          }
+                        }}
+                        className="h-8 text-xs font-bold text-amber-300"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">Entry Date *</Label>

@@ -2088,7 +2088,9 @@ INSERT INTO public.accounts (id, name, account_type, sub_type, is_system) VALUES
     ('acc_labour',            'Labour Expense',             'expense',   'opex',        true),
     ('acc_utilities',         'Utilities & Rent',           'expense',   'opex',        true),
     ('acc_misc_expense',      'Miscellaneous Expense',      'expense',   'opex',        true),
-    ('acc_production',        'Production Clearing',        'asset',     'clearing',    true)
+    ('acc_production',        'Production Clearing',        'asset',     'clearing',    true),
+    ('acc_tds_payable',       'TDS Payable',                'liability', 'tax',         true),
+    ('acc_tds_receivable',    'TDS Receivable',             'asset',     'tax',         true)
 ON CONFLICT (id) DO NOTHING;
 
 -- 7.3 Default Business Entity

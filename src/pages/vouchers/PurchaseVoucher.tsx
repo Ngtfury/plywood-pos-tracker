@@ -17,12 +17,12 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  PlusCircle, Trash2, ShoppingCart, Clock, XCircle, Pencil,
+  PlusCircle, Trash2, ShoppingCart, Clock, XCircle, Pencil, AlertTriangle,
 } from "lucide-react";
-import type { Voucher, Product, ProductVariant, UnitOfMeasurement } from "@/lib/db/erp";
+import type { Voucher, Product, ProductVariant, UnitOfMeasurement, PartyCreditWarning } from "@/lib/db/erp";
 import { getSqftPerSheet } from "@/lib/db/erp";
 import {
-  getVouchers, getVoucherWithLines, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getVouchers, getVoucherWithLines, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, getPartyCreditWarning,
 } from "@/lib/db/accounting";
 import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
 import { getEntities, Entity } from "@/lib/db/queries";
@@ -81,6 +81,7 @@ export function PurchaseVoucher() {
   const [narration, setNarration] = useState("");
   const [reference, setReference] = useState("");
   const [lines, setLines] = useState<FormLine[]>([emptyLine()]);
+  const [partyWarning, setPartyWarning] = useState<PartyCreditWarning | null>(null);
 
   const loadData = useCallback(() => {
     setLoading(true);
@@ -217,6 +218,16 @@ export function PurchaseVoucher() {
   const paymentStatus: "paid" | "partial" | "unpaid" =
     balanceDue === 0 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
 
+  useEffect(() => {
+    if (!dialogOpen || !supplierId) {
+      setPartyWarning(null);
+      return;
+    }
+    getPartyCreditWarning(supplierId, balanceDue, editingVoucherId)
+      .then(setPartyWarning)
+      .catch(() => setPartyWarning(null));
+  }, [dialogOpen, supplierId, balanceDue, editingVoucherId]);
+
   const handleSaveVoucher = async () => {
     if (!selectedEntityId) return;
     if (!supplierId) {
@@ -226,6 +237,15 @@ export function PurchaseVoucher() {
     if (lines.some((l) => !l.product_id || l.quantity <= 0)) {
       alert("Please provide valid products and quantities for all lines.");
       return;
+    }
+    if (partyWarning && balanceDue > 0 && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit)) {
+      const ok = window.confirm(
+        `WARNING SIGNAL (${partyWarning.partyName}):\n` +
+        (partyWarning.hasOverdueWarning ? `• ${partyWarning.overdueCount} unpaid bill(s) exceed ${partyWarning.creditPeriodDays} days (max ${partyWarning.maxOverdueDays} days)\n` : "") +
+        (partyWarning.exceedsCreditLimit && partyWarning.creditLimit != null ? `• Credit Limit ₹${partyWarning.creditLimit.toLocaleString("en-IN")} exceeded!\n` : "") +
+        `\nProceed saving Purchase Voucher?`
+      );
+      if (!ok) return;
     }
 
     setSaving(true);
@@ -531,6 +551,27 @@ export function PurchaseVoucher() {
               </div>
             </div>
 
+            {partyWarning && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit) && (
+              <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-rose-300">
+                    WARNING SIGNAL — {partyWarning.partyName}
+                  </p>
+                  {partyWarning.hasOverdueWarning && (
+                    <p>
+                      • 30-Day / Credit Period Alert: {partyWarning.overdueCount} unpaid bill(s) exceed {partyWarning.creditPeriodDays} days (oldest {partyWarning.maxOverdueDays} days).
+                    </p>
+                  )}
+                  {partyWarning.exceedsCreditLimit && partyWarning.creditLimit != null && (
+                    <p>
+                      • Credit Limit Alert: Open ₹{partyWarning.openCreditBalance.toLocaleString("en-IN")} + Due ₹{balanceDue.toLocaleString("en-IN")} exceeds ₹{partyWarning.creditLimit.toLocaleString("en-IN")}.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Line Items */}
             <div className="space-y-2 border-t pt-3">
               <div className="flex items-center justify-between">
@@ -572,7 +613,7 @@ export function PurchaseVoucher() {
                           <SelectContent searchable searchPlaceholder="Search suppliers...">
                             {products.map((p) => (
                               <SelectItem key={p.id} value={p.id}>
-                                {p.name} ({p.category})
+                                {p.brand ? `[${p.brand}] ` : ""}{p.name} ({p.category})
                               </SelectItem>
                             ))}
                           </SelectContent>

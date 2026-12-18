@@ -17,9 +17,9 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, CheckCircle2, Pencil,
+  PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, CheckCircle2, Pencil, AlertTriangle,
 } from "lucide-react";
-import type { Voucher, VoucherLine, BankAccount, BusinessEntity, VoucherTaxSplit } from "@/lib/db/erp";
+import type { Voucher, VoucherLine, BankAccount, BusinessEntity, PartyCreditWarning, VoucherTaxSplit } from "@/lib/db/erp";
 import {
   sqftToSqm, formatVoucherReference, numberToIndianWords,
   GST_STATES, getStateFromGstin, parseVoucherReference,
@@ -27,7 +27,7 @@ import {
 } from "@/lib/db/erp";
 import {
   getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
-  getBankAccounts, getVoucherWithLines, getBusinessEntities,
+  getBankAccounts, getVoucherWithLines, getBusinessEntities, getPartyCreditWarning,
 } from "@/lib/db/accounting";
 import { getEntities } from "@/lib/db/queries";
 import type { Entity } from "@/lib/db/queries";
@@ -114,6 +114,7 @@ export function SalesVoucher() {
   const [printVoucher, setPrintVoucher] = useState<Voucher | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
   const [invoiceCopyType, setInvoiceCopyType] = useState<string>("Original for Recipient");
+  const [partyWarning, setPartyWarning] = useState<PartyCreditWarning | null>(null);
 
   // Optional e-Invoice / IndoBill metadata
   const [irnNo, setIrnNo] = useState("");
@@ -327,6 +328,16 @@ export function SalesVoucher() {
   const paymentStatus: "paid" | "partial" | "unpaid" =
     balanceDue <= 0 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
 
+  useEffect(() => {
+    if (!open || saleType !== "normal" || !customerId) {
+      setPartyWarning(null);
+      return;
+    }
+    getPartyCreditWarning(customerId, balanceDue, editingVoucherId)
+      .then(setPartyWarning)
+      .catch(() => setPartyWarning(null));
+  }, [open, saleType, customerId, balanceDue, editingVoucherId]);
+
   // ---- Save ----
   const handleSave = async (andPrint: boolean = false) => {
     if (!bizEntityId) return alert("Please select a business entity.");
@@ -335,6 +346,16 @@ export function SalesVoucher() {
       return alert("Please select the receiving own company / phase or customer.");
     }
     if (enteredAmount <= 0) return alert("Please enter a valid Final Amount greater than zero.");
+
+    if (partyWarning && balanceDue > 0 && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit)) {
+      const proceed = window.confirm(
+        `WARNING SIGNAL (${partyWarning.partyName}):\n` +
+        (partyWarning.hasOverdueWarning ? `• ${partyWarning.overdueCount} unpaid bill(s) exceed ${partyWarning.creditPeriodDays} days (max ${partyWarning.maxOverdueDays} days old)\n` : "") +
+        (partyWarning.exceedsCreditLimit && partyWarning.creditLimit != null ? `• Credit Limit ₹${partyWarning.creditLimit.toLocaleString("en-IN")} exceeded!\n` : "") +
+        `\nDo you want to save this Sales Voucher anyway?`
+      );
+      if (!proceed) return;
+    }
 
     setSaving(true);
     try {
@@ -1021,6 +1042,27 @@ export function SalesVoucher() {
                 </Select>
               </div>
             </div>
+
+            {partyWarning && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit) && (
+              <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-rose-300">
+                    WARNING SIGNAL — {partyWarning.partyName}
+                  </p>
+                  {partyWarning.hasOverdueWarning && (
+                    <p>
+                      • 30-Day / Credit Period Alert: {partyWarning.overdueCount} unpaid bill(s) exceed {partyWarning.creditPeriodDays} days (oldest {partyWarning.maxOverdueDays} days).
+                    </p>
+                  )}
+                  {partyWarning.exceedsCreditLimit && partyWarning.creditLimit != null && (
+                    <p>
+                      • Credit Limit Alert: Open ₹{partyWarning.openCreditBalance.toLocaleString("en-IN")} + Due ₹{balanceDue.toLocaleString("en-IN")} exceeds ₹{partyWarning.creditLimit.toLocaleString("en-IN")}.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Optional Transport Section */}
             <div className="rounded-lg border bg-card/60 overflow-hidden shadow-xs">

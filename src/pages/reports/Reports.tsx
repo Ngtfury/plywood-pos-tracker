@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
 import { IosLoadingView } from "@/components/ui/IosSpinner";
@@ -7,12 +8,16 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  Download, TrendingUp, DollarSign, Package, UserCheck
+  Download, TrendingUp, DollarSign, Package, UserCheck, BookOpen, Users, Printer, ExternalLink
 } from "lucide-react";
-import type { StockBalance, ProductionEntry, Voucher, SalaryRecord } from "@/lib/db/erp";
+import type { StockBalance, ProductionEntry, Voucher, SalaryRecord, JournalEntry } from "@/lib/db/erp";
+import { parseTdsJournalTag } from "@/lib/db/erp";
 import {
   getStockBalances,
 } from "@/lib/db/inventory";
@@ -23,16 +28,48 @@ import {
   getVouchers,
   getSalaryRecords,
   getPnlSummary,
+  getJournalEntries,
 } from "@/lib/db/accounting";
+import {
+  getTransactions,
+  getEntityCreditLedgers,
+  Transaction,
+  EntityCreditLedger,
+} from "@/lib/db/queries";
 
-type ReportCategory = "ACCOUNTING" | "INVENTORY" | "TRANSACTIONS" | "SALARY";
+type ReportCategory = "DAYBOOK" | "PARTY_ACCOUNT" | "ACCOUNTING" | "INVENTORY" | "TRANSACTIONS" | "SALARY";
+
+interface DaybookRow {
+  id: string;
+  date: string;
+  particulars: string;
+  voucherType: string;
+  filterKey: string;
+  voucherNumber: string;
+  modeOrMeta: string;
+  debit: number;
+  credit: number;
+  route: string;
+}
 
 export function Reports() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
   const refreshTrigger = useStore((s) => s.refreshTrigger);
 
   const [loading, setLoading] = useState(true);
-  const [activeCategory, setActiveCategory] = useState<ReportCategory>("ACCOUNTING");
+  const [activeCategory, setActiveCategory] = useState<ReportCategory>(() => {
+    const tab = (searchParams.get("tab") || "").toLowerCase();
+    if (tab === "party" || tab === "account") return "PARTY_ACCOUNT";
+    return "DAYBOOK";
+  });
+
+  useEffect(() => {
+    const tab = (searchParams.get("tab") || "").toLowerCase();
+    if (tab === "daybook") setActiveCategory("DAYBOOK");
+    else if (tab === "party" || tab === "account") setActiveCategory("PARTY_ACCOUNT");
+  }, [searchParams]);
 
   // Date filters
   const [fromDate, setFromDate] = useState(() => {
@@ -42,10 +79,18 @@ export function Reports() {
   });
   const [toDate, setToDate] = useState(() => new Date().toISOString().split("T")[0]);
 
+  // Daybook & Party Account filters
+  const [daybookTypeFilter, setDaybookTypeFilter] = useState<string>("ALL");
+  const [daybookSearch, setDaybookSearch] = useState<string>("");
+  const [selectedPartyLedgerId, setSelectedPartyLedgerId] = useState<string>("");
+
   // Data sets
   const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
   const [productionRuns, setProductionRuns] = useState<ProductionEntry[]>([]);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [journals, setJournals] = useState<JournalEntry[]>([]);
+  const [quickTxns, setQuickTxns] = useState<Transaction[]>([]);
+  const [partyLedgers, setPartyLedgers] = useState<EntityCreditLedger[]>([]);
   const [salaryRecords, setSalaryRecords] = useState<SalaryRecord[]>([]);
   const [pnl, setPnl] = useState<{ totalSales: number; totalPurchase: number; totalExpenses: number; grossProfit: number; netProfit: number }>({
     totalSales: 0,
@@ -77,13 +122,35 @@ export function Reports() {
         fromDate: fromDate + "T00:00:00Z",
         toDate: toDate + "T23:59:59Z",
       }),
+      getJournalEntries({
+        businessEntityId: selectedEntityId || undefined,
+        fromDate: fromDate + "T00:00:00Z",
+        toDate: toDate + "T23:59:59Z",
+        status: "posted",
+      }),
+      getTransactions(),
+      getEntityCreditLedgers("ALL"),
     ])
-      .then(([sb, pr, vch, sal, pnlRes]) => {
+      .then(([sb, pr, vch, sal, pnlRes, jrns, txns, pLedgers]) => {
         setStockBalances(sb);
         setProductionRuns(pr);
         setVouchers(vch);
         setSalaryRecords(sal);
         setPnl(pnlRes);
+        setJournals(jrns);
+        setQuickTxns(
+          txns.filter((t) => {
+            const d = (t.date || "").slice(0, 10);
+            if (fromDate && d < fromDate) return false;
+            if (toDate && d > toDate) return false;
+            if (selectedEntityId && t.business_entity_id && t.business_entity_id !== selectedEntityId) return false;
+            return true;
+          })
+        );
+        setPartyLedgers(pLedgers);
+        if (!selectedPartyLedgerId && pLedgers.length > 0) {
+          setSelectedPartyLedgerId(pLedgers[0].entity.id);
+        }
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -114,6 +181,126 @@ export function Reports() {
     if (pnl.totalSales <= 0) return 0;
     return Math.round((pnl.netProfit / pnl.totalSales) * 1000) / 10;
   }, [pnl]);
+
+  // Unified TallyPrime-style Daybook across all vouchers, TDS journals, quick txns, production, and salary
+  const daybookRows = useMemo<DaybookRow[]>(() => {
+    const rows: DaybookRow[] = [];
+
+    for (const v of vouchers) {
+      const amt = Number(v.total_amount) || 0;
+      const isInflow = v.voucher_type === "sales" || v.voucher_type === "receipt";
+      const routeMap: Record<string, string> = {
+        sales: "/vouchers/sales",
+        purchase: "/vouchers/purchase",
+        receipt: "/vouchers/receipt",
+        payment: "/vouchers/payment",
+        expense: "/vouchers/expense",
+      };
+      rows.push({
+        id: `db_v_${v.id}`,
+        date: v.voucher_date,
+        particulars: `${v.party_entity_name || v.narration || v.voucher_type.toUpperCase()}`,
+        voucherType: v.voucher_type.charAt(0).toUpperCase() + v.voucher_type.slice(1),
+        filterKey: v.voucher_type,
+        voucherNumber: v.voucher_number,
+        modeOrMeta: `${(v.payment_method || "cash").toUpperCase()}${v.balance_due > 0 ? ` • Due ₹${Number(v.balance_due).toLocaleString()}` : ""}`,
+        debit: isInflow ? amt : 0,
+        credit: !isInflow ? amt : 0,
+        route: routeMap[v.voucher_type] || "/reports",
+      });
+    }
+
+    for (const j of journals) {
+      const tdsMeta = parseTdsJournalTag(j.narration);
+      const amt = Number(j.total_debit) || 0;
+      rows.push({
+        id: `db_j_${j.id}`,
+        date: j.entry_date,
+        particulars: tdsMeta
+          ? `TDS (${tdsMeta.kind.toUpperCase()}) — ${tdsMeta.partyName}`
+          : (j.narration || "General Journal Entry").replace(/\[TDS\|[^\]]*\]/g, "").trim(),
+        voucherType: tdsMeta ? "TDS Journal" : "Journal",
+        filterKey: "journal",
+        voucherNumber: j.reference || tdsMeta?.billNumber || `JV-${j.id.slice(-5)}`,
+        modeOrMeta: (j.lines || []).map((l) => l.account_name || l.account_id).slice(0, 2).join(" / "),
+        debit: amt,
+        credit: amt,
+        route: "/journal",
+      });
+    }
+
+    for (const t of quickTxns) {
+      const amt = Number(t.total_amount || t.amount) || 0;
+      const itemLabel = t.custom_data?.product_name
+        ? ` • ${t.custom_data?.brand ? `[${t.custom_data.brand}] ` : ""}${t.custom_data.product_name}${t.quantity ? ` (${t.quantity})` : ""}`
+        : "";
+      rows.push({
+        id: `db_t_${t.id}`,
+        date: t.date,
+        particulars: `${t.entity_name || t.category_name || "Cashflow"}${itemLabel}`,
+        voucherType: t.type === "IN" ? "Quick Income" : "Quick Expense",
+        filterKey: t.type === "IN" ? "quick_in" : "quick_out",
+        voucherNumber: t.reference || t.custom_data?.bill_number || `TXN-${t.id.slice(-5)}`,
+        modeOrMeta: `${(t.custom_data?.payment_method || "cash_only").replace(/_/g, " ")}${t.notes ? ` • ${t.notes}` : ""}`,
+        debit: t.type === "IN" ? amt : 0,
+        credit: t.type === "OUT" ? amt : 0,
+        route: "/transactions",
+      });
+    }
+
+    for (const p of productionRuns) {
+      rows.push({
+        id: `db_p_${p.id}`,
+        date: p.production_date,
+        particulars: `Production: ${p.plywood_product_name || "Plywood"} (${p.sheets_produced} pcs / ${p.sqft_produced} sqft)`,
+        voucherType: "Production",
+        filterKey: "production",
+        voucherNumber: `PRD-${p.id.slice(-5)}`,
+        modeOrMeta: p.notes || "Batch Production",
+        debit: 0,
+        credit: 0,
+        route: "/production",
+      });
+    }
+
+    for (const s of salaryRecords) {
+      const sDate = (s.voucher_date || "").slice(0, 10);
+      if ((fromDate && sDate < fromDate) || (toDate && sDate > toDate)) continue;
+      rows.push({
+        id: `db_s_${s.id}`,
+        date: s.voucher_date,
+        particulars: `Salary: ${s.payee_name} (${s.salary_month})`,
+        voucherType: "Salary",
+        filterKey: "salary",
+        voucherNumber: s.salary_month,
+        modeOrMeta: `${(s.salary_frequency || "monthly").toUpperCase()} • ${s.status.toUpperCase()}`,
+        debit: 0,
+        credit: Number(s.paid_amount || s.booked_amount) || 0,
+        route: "/salary",
+      });
+    }
+
+    return rows
+      .filter((r) => {
+        if (daybookTypeFilter !== "ALL" && r.filterKey !== daybookTypeFilter) return false;
+        if (daybookSearch.trim()) {
+          const q = daybookSearch.toLowerCase();
+          return (
+            r.particulars.toLowerCase().includes(q) ||
+            r.voucherNumber.toLowerCase().includes(q) ||
+            r.voucherType.toLowerCase().includes(q) ||
+            r.modeOrMeta.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [vouchers, journals, quickTxns, productionRuns, salaryRecords, daybookTypeFilter, daybookSearch, fromDate, toDate]);
+
+  const activePartyLedger = useMemo(
+    () => partyLedgers.find((l) => l.entity.id === selectedPartyLedgerId) || partyLedgers[0] || null,
+    [partyLedgers, selectedPartyLedgerId]
+  );
 
   if (loading) {
     return (
@@ -161,6 +348,22 @@ export function Reports() {
       <div className="flex flex-wrap items-center gap-2 border-b pb-2">
         <Button
           size="sm"
+          variant={activeCategory === "DAYBOOK" ? "default" : "outline"}
+          onClick={() => setActiveCategory("DAYBOOK")}
+          className="h-8 text-xs cursor-pointer font-medium"
+        >
+          <BookOpen className="h-3.5 w-3.5 mr-1.5" /> Daybook (All)
+        </Button>
+        <Button
+          size="sm"
+          variant={activeCategory === "PARTY_ACCOUNT" ? "default" : "outline"}
+          onClick={() => setActiveCategory("PARTY_ACCOUNT")}
+          className="h-8 text-xs cursor-pointer font-medium"
+        >
+          <Users className="h-3.5 w-3.5 mr-1.5" /> Unified Party Account (Bills, Receipts &amp; TDS)
+        </Button>
+        <Button
+          size="sm"
           variant={activeCategory === "ACCOUNTING" ? "default" : "outline"}
           onClick={() => setActiveCategory("ACCOUNTING")}
           className="h-8 text-xs cursor-pointer font-medium"
@@ -192,6 +395,276 @@ export function Reports() {
           <UserCheck className="h-3.5 w-3.5 mr-1.5" /> Salary &amp; Payroll Register
         </Button>
       </div>
+
+      {/* SECTION 0: TALLY-STYLE DAYBOOK (ALL VOUCHERS & ENTRIES) */}
+      {activeCategory === "DAYBOOK" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-card p-3 rounded-lg border">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <Input
+                placeholder="Search party, voucher #, bill #, mode..."
+                value={daybookSearch}
+                onChange={(e) => setDaybookSearch(e.target.value)}
+                className="h-8 text-xs w-60"
+              />
+              <Select value={daybookTypeFilter} onValueChange={setDaybookTypeFilter}>
+                <SelectTrigger className="h-8 text-xs w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Voucher Types</SelectItem>
+                  <SelectItem value="sales">Sales Vouchers</SelectItem>
+                  <SelectItem value="purchase">Purchase Vouchers</SelectItem>
+                  <SelectItem value="receipt">Receipt Vouchers</SelectItem>
+                  <SelectItem value="payment">Payment Vouchers</SelectItem>
+                  <SelectItem value="expense">Expense Vouchers</SelectItem>
+                  <SelectItem value="journal">Journal &amp; TDS Cuts</SelectItem>
+                  <SelectItem value="quick_in">Quick Income</SelectItem>
+                  <SelectItem value="quick_out">Quick Expense</SelectItem>
+                  <SelectItem value="production">Production Batches</SelectItem>
+                  <SelectItem value="salary">Salary &amp; Payroll</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const today = new Date().toISOString().split("T")[0];
+                  setFromDate(today);
+                  setToDate(today);
+                }}
+                className="h-8 text-xs"
+              >
+                Today Only (F2)
+              </Button>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => window.print()}
+                className="h-8 text-xs cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5 mr-1.5" /> Print Daybook
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleExportCsv(
+                    "Daybook_All",
+                    ["Date", "Particulars", "Voucher Type", "Voucher / Bill #", "Details", "Debit / Inflow", "Credit / Outflow"],
+                    daybookRows.map((r) => [
+                      new Date(r.date).toLocaleDateString(),
+                      r.particulars,
+                      r.voucherType,
+                      r.voucherNumber,
+                      r.modeOrMeta,
+                      r.debit,
+                      r.credit,
+                    ])
+                  )
+                }
+                className="h-8 text-xs cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 mr-1.5" /> Export Daybook (CSV)
+              </Button>
+            </div>
+          </div>
+
+          <Card>
+            <CardHeader className="py-3 px-4 border-b flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base">Daybook — All Vouchers &amp; Transactions ({fromDate} to {toDate})</CardTitle>
+                <CardDescription className="text-xs">
+                  Consolidated chronological register of Sales, Purchase, Receipt, Payment, TDS Journals, Quick Entries, Production &amp; Salary.
+                </CardDescription>
+              </div>
+              <Badge variant="outline" className="font-mono text-xs">{daybookRows.length} entries</Badge>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Particulars</TableHead>
+                    <TableHead>Vch Type</TableHead>
+                    <TableHead>Vch / Bill #</TableHead>
+                    <TableHead>Mode / Narration</TableHead>
+                    <TableHead className="text-right">Debit / Inflow (₹)</TableHead>
+                    <TableHead className="text-right">Credit / Outflow (₹)</TableHead>
+                    <TableHead className="text-right w-20">Open</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {daybookRows.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} className="text-center py-8 text-muted-foreground text-xs">
+                        No vouchers or entries found in this date range.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    daybookRows.map((row) => (
+                      <TableRow key={row.id} className="text-xs hover:bg-muted/40">
+                        <TableCell>{new Date(row.date).toLocaleDateString()}</TableCell>
+                        <TableCell className="font-medium max-w-[220px] truncate" title={row.particulars}>
+                          {row.particulars}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px]">
+                            {row.voucherType}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono font-semibold text-blue-300">{row.voucherNumber}</TableCell>
+                        <TableCell className="text-muted-foreground max-w-[220px] truncate" title={row.modeOrMeta}>
+                          {row.modeOrMeta}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-semibold text-emerald-400">
+                          {row.debit > 0 ? `₹${row.debit.toLocaleString()}` : "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-semibold text-rose-400">
+                          {row.credit > 0 ? `₹${row.credit.toLocaleString()}` : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => navigate(row.route)}
+                            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                            title="Open module to alter/inspect"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* SECTION 0B: UNIFIED PARTY ACCOUNT (ALL IN ONE ACCOUNT: RECEIPTS, CASH PAYMENTS, TDS CUTS, OPENING BAL) */}
+      {activeCategory === "PARTY_ACCOUNT" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-card p-3 rounded-lg border">
+            <div className="flex items-center gap-3 flex-1 min-w-[260px]">
+              <span className="text-xs font-semibold">Select Party Account:</span>
+              <Select value={activePartyLedger?.entity.id || ""} onValueChange={setSelectedPartyLedgerId}>
+                <SelectTrigger className="h-8 text-xs max-w-sm">
+                  <SelectValue placeholder="Choose customer or supplier..." />
+                </SelectTrigger>
+                <SelectContent searchable searchPlaceholder="Search party name...">
+                  {partyLedgers.map((l) => (
+                    <SelectItem key={l.entity.id} value={l.entity.id}>
+                      {l.entity.name} ({l.entity.type}) — Dr ₹{l.totalReceivable.toLocaleString()} / Cr ₹{l.totalPayable.toLocaleString()}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {activePartyLedger && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleExportCsv(
+                    `Party_Account_${activePartyLedger.entity.name}`,
+                    ["Date", "Voucher / Type", "Bill #", "Particulars", "Debit (Dr)", "Credit (Cr)"],
+                    (activePartyLedger.unifiedEntries || []).map((e) => [
+                      new Date(e.date).toLocaleDateString(),
+                      e.sourceLabel,
+                      e.billNumber || "",
+                      e.narration,
+                      e.debit,
+                      e.credit,
+                    ])
+                  )
+                }
+                className="h-8 text-xs cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 mr-1.5" /> Export Account (CSV)
+              </Button>
+            )}
+          </div>
+
+          {activePartyLedger ? (
+            <Card>
+              <CardHeader className="py-3 px-4 border-b flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="text-base">{activePartyLedger.entity.name} — Unified Account Ledger</CardTitle>
+                  <CardDescription className="text-xs">
+                    Single combined account containing Opening Balance, Sales/Purchase Vouchers, Receipt Vouchers, Cash/Bank Payments &amp; TDS Cuts.
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-3 text-xs font-mono">
+                  <span className="text-emerald-400 font-semibold">Receivable: ₹{activePartyLedger.totalReceivable.toLocaleString()}</span>
+                  <span className="text-rose-400 font-semibold">Payable: ₹{activePartyLedger.totalPayable.toLocaleString()}</span>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Entry Type</TableHead>
+                      <TableHead>Bill #</TableHead>
+                      <TableHead>Particulars / TDS Details</TableHead>
+                      <TableHead className="text-right">Debit (Dr ₹)</TableHead>
+                      <TableHead className="text-right">Credit (Cr ₹)</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(activePartyLedger.unifiedEntries || []).length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center py-8 text-muted-foreground text-xs">
+                          No entries found for this party account.
+                        </TableCell>
+                      </TableRow>
+                    ) : (() => {
+                      let runBal = 0;
+                      return (activePartyLedger.unifiedEntries || []).map((entry) => {
+                        runBal = Math.round((runBal + entry.debit - entry.credit) * 100) / 100;
+                        return (
+                          <TableRow key={entry.id} className="text-xs">
+                            <TableCell>{new Date(entry.date).toLocaleDateString()}</TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="text-[10px]">
+                                {entry.sourceLabel}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-mono text-blue-300">{entry.billNumber || "—"}</TableCell>
+                            <TableCell className="text-muted-foreground">{entry.narration}</TableCell>
+                            <TableCell className="text-right font-mono text-emerald-400">
+                              {entry.debit > 0 ? `₹${entry.debit.toLocaleString()}` : "—"}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-rose-400">
+                              {entry.credit > 0 ? `₹${entry.credit.toLocaleString()}` : "—"}
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-semibold">
+                              ₹{Math.abs(runBal).toLocaleString()} {runBal >= 0 ? "Dr" : "Cr"}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      });
+                    })()}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                No party accounts with transactions or vouchers found yet.
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* SECTION 1: ACCOUNTING & P&L */}
       {activeCategory === "ACCOUNTING" && (

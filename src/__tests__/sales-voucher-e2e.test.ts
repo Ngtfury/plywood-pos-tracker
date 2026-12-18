@@ -15,6 +15,9 @@ import {
   numberToIndianWords,
   getStateFromGstin,
   computeNextVoucherNumber,
+  getSafeVariantThickness,
+  formatTdsJournalTag,
+  parseTdsJournalTag,
 } from "../lib/db/erp.ts";
 import { parseBankStatementCsv, parseBankDate, parseBankAmount } from "../lib/banking/bankCsvParser.ts";
 import type { VoucherTaxSplit } from "../lib/db/erp.ts";
@@ -542,6 +545,58 @@ runTest("BRS duplicate matching is strictly scoped per-bank (never matches cash 
     findPerBankMatch("bnk_new", { date: "2026-11-26", amount: 12000, type: "IN", particulars: "CLIENT NEFT" }, allCloudStatements, allLedgerTxns),
     "LEDGER_TXN"
   );
+});
+
+// =========================================================================
+// 8. BRAND THICKNESS MAPPING, TDS TAG PARSING & OPENING BALANCE PRIORITY
+// =========================================================================
+console.log("\nSuite 8: Brand Stock, TDS Tags & Opening Balance Settlement Priority");
+
+runTest("getSafeVariantThickness maps non-standard spec thicknesses to valid DB thicknesses", () => {
+  assert.equal(getSafeVariantThickness(12), 12);
+  assert.equal(getSafeVariantThickness(18), 18);
+  assert.equal(getSafeVariantThickness(15), 16);
+  assert.equal(getSafeVariantThickness(19), 18);
+  assert.equal(getSafeVariantThickness(null), null);
+});
+
+runTest("formatTdsJournalTag and parseTdsJournalTag round-trip purchase & sales bill TDS metadata", () => {
+  const tag = formatTdsJournalTag({
+    kind: "purchase",
+    partyId: "ent_sup1",
+    partyName: "Kerala Timber Suppliers",
+    billId: "vch_pur_101",
+    billNumber: "PUR-2026-0042",
+    billSource: "voucher",
+  });
+  const parsed = parseTdsJournalTag(`TDS deducted against PUR-2026-0042 ${tag}`);
+  assert.ok(parsed);
+  assert.equal(parsed.kind, "purchase");
+  assert.equal(parsed.partyId, "ent_sup1");
+  assert.equal(parsed.partyName, "Kerala Timber Suppliers");
+  assert.equal(parsed.billId, "vch_pur_101");
+  assert.equal(parsed.billNumber, "PUR-2026-0042");
+  assert.equal(parsed.billSource, "voucher");
+});
+
+runTest("Opening Balance settles strictly BEFORE current-month bills regardless of entry timestamp", () => {
+  const isOpening = (t: any) => Boolean(t.custom_data?.is_opening_balance) || /opening\s*bal/i.test(`${t.notes || ""} ${t.reference || ""}`);
+  const paymentYm = "2026-12";
+  const bills = [
+    { id: "cur_month_bill", date: "2026-12-05T12:00:00Z", notes: "December Supply", custom_data: { is_opening_balance: false } },
+    { id: "prior_month_bill", date: "2026-11-20T12:00:00Z", notes: "November Bill", custom_data: { is_opening_balance: false } },
+    { id: "opening_bal", date: "2026-12-18T12:00:00Z", notes: "Opening Balance", custom_data: { is_opening_balance: true } },
+  ];
+  const sorted = [...bills].sort((a, b) => {
+    const aOpen = isOpening(a) ? 0 : 1;
+    const bOpen = isOpening(b) ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    const aPrior = a.date.slice(0, 7) < paymentYm ? 0 : 1;
+    const bPrior = b.date.slice(0, 7) < paymentYm ? 0 : 1;
+    if (aPrior !== bPrior) return aPrior - bPrior;
+    return new Date(a.date).getTime() - new Date(b.date).getTime();
+  });
+  assert.deepEqual(sorted.map((b) => b.id), ["opening_bal", "prior_month_bill", "cur_month_bill"]);
 });
 
 // =========================================================================

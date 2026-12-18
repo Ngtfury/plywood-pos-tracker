@@ -230,9 +230,11 @@ export function Transactions() {
                 />
               </TableHead>
               <TableHead>Date</TableHead>
+              <TableHead>Bill #</TableHead>
               <TableHead>Type</TableHead>
               <TableHead>Category</TableHead>
               <TableHead>Entity</TableHead>
+              <TableHead>Item / Brand &amp; Qty</TableHead>
               <TableHead>Total Received</TableHead>
               <TableHead>Payment Breakdown</TableHead>
               <TableHead>Credit / Balance</TableHead>
@@ -243,7 +245,7 @@ export function Transactions() {
           <TableBody>
             {filteredTransactions.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="h-24 text-center">
+                <TableCell colSpan={12} className="h-24 text-center">
                   No transactions found.
                 </TableCell>
               </TableRow>
@@ -264,6 +266,9 @@ export function Transactions() {
                   <TableCell>
                     {new Date(txn.date).toLocaleDateString()}
                   </TableCell>
+                  <TableCell className="font-mono text-xs text-blue-300">
+                    {txn.reference || txn.custom_data?.bill_number || "—"}
+                  </TableCell>
                   <TableCell>
                     <Badge variant={txn.type === "IN" ? "default" : "destructive"}>
                       {txn.type}
@@ -271,6 +276,25 @@ export function Transactions() {
                   </TableCell>
                   <TableCell>{txn.category_name || "—"}</TableCell>
                   <TableCell>{txn.entity_name || "—"}</TableCell>
+                  <TableCell className="text-xs">
+                    {txn.description || txn.custom_data?.product_name || txn.quantity != null ? (
+                      <div className="space-y-0.5">
+                        {(txn.custom_data?.brand || txn.custom_data?.product_name || txn.description) && (
+                          <div className="font-medium">
+                            {txn.custom_data?.brand && (
+                              <span className="text-amber-300 mr-1">[{txn.custom_data.brand}]</span>
+                            )}
+                            {txn.custom_data?.product_name || txn.description}
+                          </div>
+                        )}
+                        {txn.quantity != null && Number(txn.quantity) > 0 && (
+                          <div className="text-muted-foreground font-mono">
+                            Qty: {Number(txn.quantity).toLocaleString()} {txn.custom_data?.unit || "pcs"}
+                          </div>
+                        )}
+                      </div>
+                    ) : "—"}
+                  </TableCell>
                   <TableCell className="font-medium">
                     ₹{(txn.type === "IN" ? (txn.total_amount || txn.amount) : txn.amount).toLocaleString()}
                   </TableCell>

@@ -19,11 +19,13 @@ import {
 import {
   Wallet, PlusCircle, ArrowDownLeft, Ban, Trash2, Pencil
 } from "lucide-react";
-import type { Voucher } from "@/lib/db/erp";
+import type { Voucher, BankAccount } from "@/lib/db/erp";
+import { formatTdsJournalReference, formatTdsJournalTag } from "@/lib/db/erp";
 import {
   getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, applyVoucherSettlement,
+  getBankAccounts, ensureTdsAccounts, insertJournalEntry,
 } from "@/lib/db/accounting";
-import { getEntities, Entity } from "@/lib/db/queries";
+import { getEntities, getTransactions, recordCreditPayment, isOpeningBalanceRecord, Entity, Transaction } from "@/lib/db/queries";
 
 export function ReceiptVoucher() {
   const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
@@ -34,6 +36,8 @@ export function ReceiptVoucher() {
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [customers, setCustomers] = useState<Entity[]>([]);
   const [openInvoices, setOpenInvoices] = useState<Voucher[]>([]);
+  const [openCreditTxns, setOpenCreditTxns] = useState<Transaction[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
 
   // Dialog State
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -42,9 +46,11 @@ export function ReceiptVoucher() {
   const [voucherNumber, setVoucherNumber] = useState("");
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [customerId, setCustomerId] = useState("");
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>("none");
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>("auto_opening");
   const [amount, setAmount] = useState("");
+  const [tdsCutAmount, setTdsCutAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("bank");
+  const [bankAccountId, setBankAccountId] = useState("");
   const [reference, setReference] = useState("");
   const [narration, setNarration] = useState("");
 
@@ -59,11 +65,15 @@ export function ReceiptVoucher() {
       getVouchers({
         voucherType: "sales",
       }),
+      getTransactions(),
+      getBankAccounts(selectedEntityId || undefined),
     ])
-      .then(([rcpList, entList, salesList]) => {
+      .then(([rcpList, entList, salesList, txnList, banks]) => {
         setVouchers(rcpList);
         setCustomers(entList.filter((e) => e.type.toLowerCase().includes("customer") || e.type.toLowerCase().includes("client") || e.type.toLowerCase().includes("both")));
         setOpenInvoices(salesList.filter((s) => s.status === "posted" && Number(s.balance_due) > 0));
+        setOpenCreditTxns(txnList.filter((t) => t.type === "IN" && !t.custom_data?.is_credit_settlement && (t.balance_due || 0) > 0));
+        setBankAccounts(banks.filter((b) => b.is_active !== false));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -71,11 +81,16 @@ export function ReceiptVoucher() {
 
   useEffect(loadData, [selectedEntityId, refreshTrigger]);
 
-  // When customer changes, filter open invoices for this customer (or show all open invoices if none selected)
+  // When customer changes, filter open invoices & open credit bills / opening balance for this customer
   const customerInvoices = useMemo(() => {
     if (!customerId) return openInvoices;
     return openInvoices.filter((inv) => inv.party_entity_id === customerId);
   }, [openInvoices, customerId]);
+
+  const customerOpenCredits = useMemo(() => {
+    const list = customerId ? openCreditTxns.filter((t) => t.entity_id === customerId) : openCreditTxns;
+    return [...list].sort((a, b) => (isOpeningBalanceRecord(a) ? 0 : 1) - (isOpeningBalanceRecord(b) ? 0 : 1));
+  }, [openCreditTxns, customerId]);
 
   const openNewReceipt = async () => {
     if (!selectedEntityId) {
@@ -91,9 +106,11 @@ export function ReceiptVoucher() {
     setEditingVoucherId(null);
     setVoucherDate(new Date().toISOString().split("T")[0]);
     setCustomerId("");
-    setSelectedInvoiceId("none");
+    setSelectedInvoiceId("auto_opening");
     setAmount("");
+    setTdsCutAmount("");
     setPaymentMethod("bank");
+    setBankAccountId("");
     setReference("");
     setNarration("");
     setDialogOpen(true);
@@ -106,7 +123,9 @@ export function ReceiptVoucher() {
     setCustomerId(v.party_entity_id || "");
     setSelectedInvoiceId("none");
     setAmount(String(v.total_amount ?? v.paid_amount ?? ""));
+    setTdsCutAmount("");
     setPaymentMethod(v.payment_method || "bank");
+    setBankAccountId(v.bank_account_id || "");
     setReference(v.reference || "");
     setNarration(v.narration || "");
     setDialogOpen(true);
@@ -114,7 +133,14 @@ export function ReceiptVoucher() {
 
   const handleInvoiceSelect = (invId: string) => {
     setSelectedInvoiceId(invId);
-    if (invId !== "none") {
+    if (invId.startsWith("txn:")) {
+      const rawId = invId.slice(4);
+      const t = openCreditTxns.find((x) => x.id === rawId);
+      if (t) {
+        setAmount(String(t.balance_due || 0));
+        if (t.entity_id && !customerId) setCustomerId(t.entity_id);
+      }
+    } else if (invId !== "none" && invId !== "auto_opening") {
       const inv = openInvoices.find((i) => i.id === invId);
       if (inv) {
         setAmount(inv.balance_due.toString());
@@ -129,10 +155,19 @@ export function ReceiptVoucher() {
     e.preventDefault();
     if (!selectedEntityId) return;
     const recAmount = parseFloat(amount);
+    const tdsNum = parseFloat(tdsCutAmount) || 0;
+    const totalSettled = recAmount + tdsNum;
     if (!customerId || !recAmount || recAmount <= 0) {
       alert("Please specify a customer and valid amount.");
       return;
     }
+
+    const pickedCustomer = customers.find((c) => c.id === customerId);
+    const targetBillNo = selectedInvoiceId.startsWith("txn:")
+      ? (openCreditTxns.find((t) => t.id === selectedInvoiceId.slice(4))?.reference || "OPENING BAL")
+      : (selectedInvoiceId !== "none" && selectedInvoiceId !== "auto_opening"
+        ? (customerInvoices.find((i) => i.id === selectedInvoiceId)?.voucher_number || "")
+        : "Opening Bal / FIFO");
 
     setSaving(true);
     try {
@@ -149,9 +184,9 @@ export function ReceiptVoucher() {
         balance_due: 0,
         payment_status: "paid" as const,
         payment_method: paymentMethod,
-        bank_account_id: null,
-        reference: reference || null,
-        narration: narration || `Customer payment received (${paymentMethod.toUpperCase()})`,
+        bank_account_id: paymentMethod !== "cash" && bankAccountId && bankAccountId !== "none" ? bankAccountId : null,
+        reference: reference || targetBillNo || null,
+        narration: narration || `Customer payment received (${paymentMethod.toUpperCase()})${tdsNum > 0 ? ` + TDS ₹${tdsNum}` : ""}`,
         source_transaction_id: null,
         status: "posted" as const,
         lines: [
@@ -159,7 +194,7 @@ export function ReceiptVoucher() {
             line_no: 1,
             product_id: null,
             variant_id: null,
-            description: selectedInvoiceId !== "none" ? `Receipt against invoice #${customerInvoices.find(i=>i.id===selectedInvoiceId)?.voucher_number}` : "On-account receipt",
+            description: targetBillNo ? `Receipt against ${targetBillNo}` : "On-account receipt",
             unit: null,
             quantity: 1,
             quantity_sqft: null,
@@ -177,8 +212,53 @@ export function ReceiptVoucher() {
         await updateVoucher(editingVoucherId, payload);
       } else {
         await insertVoucher(payload);
-        if (selectedInvoiceId !== "none") {
-          await applyVoucherSettlement(selectedInvoiceId, recAmount);
+        if (selectedInvoiceId === "auto_opening") {
+          await recordCreditPayment({
+            entity_id: customerId,
+            amount: totalSettled,
+            payment_type: "IN",
+            transaction_id: null,
+            payment_date: voucherDate + "T12:00:00Z",
+            notes: `Receipt ${voucherNumber}${tdsNum > 0 ? ` (incl. TDS ₹${tdsNum})` : ""}`,
+            bill_number: voucherNumber,
+            skip_cash_txn: true,
+          });
+        } else if (selectedInvoiceId.startsWith("txn:")) {
+          const txnId = selectedInvoiceId.slice(4);
+          await recordCreditPayment({
+            entity_id: customerId,
+            amount: totalSettled,
+            payment_type: "IN",
+            transaction_id: txnId,
+            payment_date: voucherDate + "T12:00:00Z",
+            notes: `Receipt ${voucherNumber}${tdsNum > 0 ? ` (incl. TDS ₹${tdsNum})` : ""}`,
+            bill_number: targetBillNo || voucherNumber,
+            skip_cash_txn: true,
+          });
+        } else if (selectedInvoiceId !== "none") {
+          await applyVoucherSettlement(selectedInvoiceId, totalSettled);
+        }
+
+        if (tdsNum > 0) {
+          const { tdsReceivableId } = await ensureTdsAccounts();
+          const tag = formatTdsJournalTag({
+            kind: "sales",
+            partyId: customerId,
+            partyName: pickedCustomer?.name || "Customer",
+            billId: selectedInvoiceId.startsWith("txn:") ? selectedInvoiceId.slice(4) : selectedInvoiceId,
+            billNumber: targetBillNo || voucherNumber,
+            billSource: selectedInvoiceId.startsWith("txn:") || selectedInvoiceId === "auto_opening" ? "transaction" : "voucher",
+          });
+          await insertJournalEntry({
+            business_entity_id: selectedEntityId,
+            entry_date: voucherDate + "T12:00:00Z",
+            reference: formatTdsJournalReference({ kind: "sales", partyId: customerId, partyName: "", billId: voucherNumber, billNumber: targetBillNo || voucherNumber }),
+            narration: `TDS Cut by ${pickedCustomer?.name || "Customer"} on Receipt ${voucherNumber} ${tag}`,
+            lines: [
+              { account_id: tdsReceivableId, debit_amount: tdsNum, credit_amount: 0, narration: `TDS Receivable (${targetBillNo || voucherNumber})` },
+              { account_id: "acc_receivable", debit_amount: 0, credit_amount: tdsNum, narration: `Customer TDS adjustment (${pickedCustomer?.name || ""})` },
+            ],
+          });
         }
       }
 
@@ -417,7 +497,7 @@ export function ReceiptVoucher() {
 
               <div className="space-y-1">
                 <Label className="text-xs">Customer (Party Entity) *</Label>
-                <Select value={customerId} onValueChange={(val) => { setCustomerId(val); setSelectedInvoiceId("none"); }}>
+                <Select value={customerId} onValueChange={(val) => { setCustomerId(val); setSelectedInvoiceId("auto_opening"); }}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Select Customer" />
                   </SelectTrigger>
@@ -432,38 +512,36 @@ export function ReceiptVoucher() {
               </div>
 
               <div className="space-y-1 p-2.5 rounded bg-muted/40 border">
-                <Label className="text-[11px] font-semibold text-primary">Settle Against Sales Invoice (Optional):</Label>
-                {customerInvoices.length > 0 ? (
-                  <>
-                    <Select value={selectedInvoiceId} onValueChange={handleInvoiceSelect}>
-                      <SelectTrigger className="h-8 text-xs bg-background">
-                        <SelectValue placeholder="Select open invoice or on-account" />
-                      </SelectTrigger>
-                      <SelectContent searchable searchPlaceholder="Search invoice #...">
-                        <SelectItem value="none">-- General / On Account (No specific invoice) --</SelectItem>
-                        {customerInvoices.map((inv) => (
-                          <SelectItem key={inv.id} value={inv.id}>
-                            {inv.voucher_number} {inv.party_entity_name ? `• ${inv.party_entity_name}` : ""} • Due: ₹{Number(inv.balance_due).toLocaleString()} ({new Date(inv.voucher_date).toLocaleDateString()})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[10px] text-muted-foreground">
-                      {customerId
-                        ? "Selecting an invoice auto-fills the due amount and updates its remaining balance."
-                        : "Pick an open invoice directly to auto-select its customer and due amount."}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-[11px] text-muted-foreground">
-                    {customerId
-                      ? "No pending sales invoices for this customer (receipt will be recorded on-account)."
-                      : "No pending sales invoices found."}
-                  </p>
-                )}
+                <Label className="text-[11px] font-semibold text-primary">Settle Against Opening Balance / Sales Bill:</Label>
+                <Select value={selectedInvoiceId} onValueChange={handleInvoiceSelect}>
+                  <SelectTrigger className="h-8 text-xs bg-background">
+                    <SelectValue placeholder="Select Opening Balance or Bill" />
+                  </SelectTrigger>
+                  <SelectContent searchable searchPlaceholder="Search opening bal or bill #...">
+                    <SelectItem value="auto_opening">Auto — Reduce Opening Balance First, then Oldest Bills</SelectItem>
+                    <SelectItem value="none">-- On Account Only (Do not auto-settle bills) --</SelectItem>
+                    {customerOpenCredits.map((t) => {
+                      const isOpen = isOpeningBalanceRecord(t);
+                      const bNo = t.reference || t.custom_data?.bill_number;
+                      return (
+                        <SelectItem key={`txn:${t.id}`} value={`txn:${t.id}`}>
+                          {isOpen ? "[OPENING BAL] " : (bNo ? `Bill #${bNo} • ` : "Credit • ")}Due: ₹{(t.balance_due || 0).toLocaleString()} ({new Date(t.date).toLocaleDateString()})
+                        </SelectItem>
+                      );
+                    })}
+                    {customerInvoices.map((inv) => (
+                      <SelectItem key={inv.id} value={inv.id}>
+                        [SALES VCH] {inv.voucher_number} {inv.party_entity_name ? `• ${inv.party_entity_name}` : ""} • Due: ₹{Number(inv.balance_due).toLocaleString()} ({new Date(inv.voucher_date).toLocaleDateString()})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[10px] text-muted-foreground">
+                  Receipts automatically settle Opening Balances before current-month bills, or select a specific Bill # above.
+                </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">Receipt Amount (₹) *</Label>
                   <Input
@@ -479,19 +557,49 @@ export function ReceiptVoucher() {
                 </div>
 
                 <div className="space-y-1">
+                  <Label className="text-xs">TDS Cut (₹ Optional)</Label>
+                  <Input
+                    type="number"
+                    placeholder="0.00"
+                    value={tdsCutAmount}
+                    onChange={(e) => setTdsCutAmount(e.target.value)}
+                    min="0"
+                    step="0.01"
+                    className="h-8 text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
                   <Label className="text-xs">Payment Method</Label>
                   <Select value={paymentMethod} onValueChange={setPaymentMethod}>
                     <SelectTrigger className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="bank">Bank Transfer (NEFT/IMPS)</SelectItem>
+                      <SelectItem value="bank">Bank Transfer</SelectItem>
                       <SelectItem value="upi">UPI / QR Code</SelectItem>
                       <SelectItem value="cash">Cash in Hand</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
+
+              {paymentMethod !== "cash" && bankAccounts.length > 0 && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Deposit Bank Account</Label>
+                  <Select value={bankAccountId || "none"} onValueChange={(val) => setBankAccountId(val === "none" ? "" : val)}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="Select Bank Account" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">-- General Bank Ledger --</SelectItem>
+                      {bankAccounts.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>{b.bank_name} ({b.account_no})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
 
               <div className="space-y-1">
                 <Label className="text-xs">Bank / UPI Reference / UTR Number</Label>

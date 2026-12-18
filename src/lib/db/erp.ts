@@ -127,6 +127,9 @@ export interface StockBalance {
   // joined
   product_name?: string;
   product_category?: string;
+  product_brand?: string | null;
+  product_unit?: string | null;
+  product_grade?: string | null;
   variant_size?: string | null;
   variant_thickness?: number | null;
   sqft_per_sheet?: number | null;
@@ -150,6 +153,7 @@ export interface StockMovement {
   created_at: string;
   // joined
   product_name?: string;
+  product_brand?: string | null;
   variant_size?: string | null;
   variant_thickness?: number | null;
   business_entity_name?: string;
@@ -679,4 +683,61 @@ export function getHsnCodeForProduct(params: {
   }
 
   return params.fallbackHsn || HSN_CODE_CATALOG.other.hsn;
+}
+
+const VALID_DB_THICKNESSES = [25, 18, 16, 12, 9, 6];
+
+export function getSafeVariantThickness(thicknessMm?: number | null): number | null {
+  if (thicknessMm == null || !Number.isFinite(thicknessMm)) return null;
+  if (VALID_DB_THICKNESSES.includes(thicknessMm)) return thicknessMm;
+  return VALID_DB_THICKNESSES.reduce((closest, curr) =>
+    Math.abs(curr - thicknessMm) < Math.abs(closest - thicknessMm) ? curr : closest
+  );
+}
+
+export interface TdsJournalMeta {
+  kind: 'purchase' | 'sales';
+  partyId: string;
+  partyName: string;
+  billId: string;
+  billNumber: string;
+  tdsRate?: number;
+  billSource?: 'voucher' | 'transaction';
+}
+
+export function formatTdsJournalReference(meta: TdsJournalMeta): string {
+  return `TDS:${meta.kind.toUpperCase()}:${meta.billNumber || meta.billId}`;
+}
+
+export function formatTdsJournalTag(meta: TdsJournalMeta): string {
+  const safeParty = meta.partyName.replace(/[\]|]/g, '');
+  const safeBill = (meta.billNumber || '').replace(/[\]|]/g, '');
+  return `[TDS|${meta.kind}|${meta.partyId}|${safeParty}|${meta.billId}|${safeBill}|${meta.billSource || 'voucher'}]`;
+}
+
+export function parseTdsJournalTag(narration?: string | null): TdsJournalMeta | null {
+  if (!narration) return null;
+  const match = narration.match(/\[TDS\|(purchase|sales)\|([^|\]]*)\|([^|\]]*)\|([^|\]]*)\|([^|\]]*)(?:\|(voucher|transaction))?\]/i);
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase() as 'purchase' | 'sales',
+    partyId: match[2],
+    partyName: match[3],
+    billId: match[4],
+    billNumber: match[5],
+    billSource: (match[6] as 'voucher' | 'transaction') || 'voucher',
+  };
+}
+
+export interface PartyCreditWarning {
+  partyId: string;
+  partyName: string;
+  creditLimit: number | null;
+  creditPeriodDays: number;
+  openCreditBalance: number;
+  overdueCount: number;
+  maxOverdueDays: number;
+  oldestUnpaidDate: string | null;
+  hasOverdueWarning: boolean;
+  exceedsCreditLimit: boolean;
 }

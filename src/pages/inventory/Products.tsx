@@ -24,6 +24,8 @@ import {
   PLYWOOD_SIZES,
   PLYWOOD_THICKNESSES,
   PLYWOOD_GLUE_SPECS,
+  getSafeVariantThickness,
+  getSqftPerSheet,
 } from "@/lib/db/erp";
 import {
   getProducts,
@@ -33,11 +35,13 @@ import {
   upsertProductVariant,
   deleteProductVariant,
   getUnitsOfMeasurement,
+  postStockMovement,
 } from "@/lib/db/inventory";
 
 export function Products() {
   const refreshTrigger = useStore((s) => s.refreshTrigger);
   const triggerRefresh = useStore((s) => s.triggerRefresh);
+  const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
 
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<Product[]>([]);
@@ -46,6 +50,26 @@ export function Products() {
   const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [brandFilter, setBrandFilter] = useState("ALL");
+
+  // Brand Plywood Auto-Generate Dialog state
+  const [brandGenOpen, setBrandGenOpen] = useState(false);
+  const [genBrandName, setGenBrandName] = useState("Brand A");
+  const [genSize, setGenSize] = useState("8x4");
+  const [genSelectedSpecs, setGenSelectedSpecs] = useState<string[]>(PLYWOOD_GLUE_SPECS.map((s) => s.id));
+  const [genInitialPieces, setGenInitialPieces] = useState<Record<string, string>>({});
+  const [generatingBrand, setGeneratingBrand] = useState(false);
+
+  // R.M (Film, Glue, Face) Auto-Generate Dialog state
+  const [rmGenOpen, setRmGenOpen] = useState(false);
+  const [rmFilmBrand, setRmFilmBrand] = useState("Standard Film");
+  const [rmFilmQty, setRmFilmQty] = useState("");
+  const [rmGlueBrand, setRmGlueBrand] = useState("Standard Resin");
+  const [rmPfGlueQty, setRmPfGlueQty] = useState("");
+  const [rmMufGlueQty, setRmMufGlueQty] = useState("");
+  const [rmFaceBrand, setRmFaceBrand] = useState("Gurjan Face");
+  const [rmFaceQty, setRmFaceQty] = useState("");
+  const [generatingRm, setGeneratingRm] = useState(false);
 
   // Add / Edit Product Dialog
   const [productDialogOpen, setProductDialogOpen] = useState(false);
@@ -387,10 +411,12 @@ export function Products() {
       });
 
       for (const spec of PLYWOOD_GLUE_SPECS) {
+        const safeThick = getSafeVariantThickness(spec.thicknessMm) ?? 12;
         const pid = await ensureProd({
           name: `Plywood ${spec.label}`,
           category: "plywood",
-          unit: "sheets",
+          brand: "Standard",
+          unit: "pieces",
           sku: `PLY-${spec.shortCode.replace(/\s+/g, "-")}`,
           grade: `${spec.lines} Line (${spec.gramsPerLine}g×${spec.lines} = ${spec.totalGlueKgPerSheet}kg)`,
           description: `${spec.weightKg} kg • ${spec.thicknessMm}mm • ${spec.lines} Glue Lines`,
@@ -400,9 +426,9 @@ export function Products() {
           await upsertProductVariant({
             product_id: pid,
             size: "8x4",
-            thickness: spec.thicknessMm,
+            thickness: safeThick,
             sqft_per_sheet: 32,
-            unit: "sheets",
+            unit: "pieces",
             grade: `${spec.lines} Line`,
             is_active: true,
           });
@@ -417,6 +443,177 @@ export function Products() {
     }
   };
 
+  const handleGenerateBrandCatalog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const bName = genBrandName.trim();
+    if (!bName) return alert("Enter a Brand name (e.g. Brand A).");
+    if (genSelectedSpecs.length === 0) return alert("Select at least one plywood weight/line spec.");
+
+    setGeneratingBrand(true);
+    try {
+      const sqftPerSheet = getSqftPerSheet(genSize) || 32;
+      let createdCount = 0;
+
+      for (const specId of genSelectedSpecs) {
+        const spec = PLYWOOD_GLUE_SPECS.find((s) => s.id === specId);
+        if (!spec) continue;
+        const safeThick = getSafeVariantThickness(spec.thicknessMm) ?? 12;
+        const prodName = `${bName} — ${spec.label}`;
+        const existingProd = products.find(
+          (p) => p.name.trim().toLowerCase() === prodName.toLowerCase() && (p.brand || "").trim().toLowerCase() === bName.toLowerCase()
+        );
+        const pid = existingProd
+          ? existingProd.id
+          : await upsertProduct({
+              name: prodName,
+              category: "plywood",
+              brand: bName,
+              unit: "pieces",
+              sku: `${bName.replace(/\s+/g, "-").toUpperCase()}-${spec.shortCode.replace(/\s+/g, "-")}`,
+              grade: `${spec.lines} Line (${spec.gramsPerLine}g×${spec.lines})`,
+              description: `${bName} • ${spec.weightKg} kg • ${spec.thicknessMm}mm • ${spec.lines} Glue Lines`,
+              is_active: true,
+            });
+        createdCount++;
+
+        let varId: string | null = null;
+        const existingVar = variants.find((v) => v.product_id === pid && v.size === genSize && Number(v.thickness) === safeThick);
+        if (existingVar) {
+          varId = existingVar.id;
+        } else {
+          varId = await upsertProductVariant({
+            product_id: pid,
+            size: genSize,
+            thickness: safeThick,
+            sqft_per_sheet: sqftPerSheet,
+            unit: "pieces",
+            grade: `${spec.lines} Line`,
+            is_active: true,
+          });
+        }
+
+        const pcs = parseFloat(genInitialPieces[specId] || "0") || 0;
+        if (pcs > 0 && selectedEntityId && varId) {
+          await postStockMovement({
+            business_entity_id: selectedEntityId,
+            product_id: pid,
+            variant_id: varId,
+            movement_type: "purchase",
+            qty_sheets: pcs,
+            qty_sqft: pcs * sqftPerSheet,
+            reference_type: "opening",
+            narration: `Initial Brand Stock Generation: ${prodName} (${pcs} pcs)`,
+          });
+        }
+      }
+
+      triggerRefresh();
+      setBrandGenOpen(false);
+      alert(`Generated ${createdCount} plywood items under brand "${bName}"!`);
+    } catch (err: any) {
+      alert("Error generating brand plywood items: " + (err?.message || err));
+    } finally {
+      setGeneratingBrand(false);
+    }
+  };
+
+  const handleGenerateRmCatalog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGeneratingRm(true);
+    try {
+      const upsertAndSeed = async (
+        p: Partial<Product>,
+        openingQty: number,
+        qtyKind: "pieces" | "other"
+      ) => {
+        const existing = products.find(
+          (ex) => ex.name.trim().toLowerCase() === (p.name || "").trim().toLowerCase() && (ex.brand || "").trim().toLowerCase() === (p.brand || "").trim().toLowerCase()
+        );
+        const pid = existing ? existing.id : await upsertProduct(p);
+        if (openingQty > 0 && selectedEntityId) {
+          await postStockMovement({
+            business_entity_id: selectedEntityId,
+            product_id: pid,
+            variant_id: null,
+            movement_type: "purchase",
+            qty_pieces: qtyKind === "pieces" ? openingQty : 0,
+            qty_other: qtyKind === "other" ? openingQty : 0,
+            reference_type: "opening",
+            narration: `Initial R.M. Stock: ${p.brand ? `[${p.brand}] ` : ""}${p.name}`,
+          });
+        }
+      };
+
+      await upsertAndSeed(
+        {
+          name: `Phenolic Film (${rmFilmBrand.trim() || "Standard"})`,
+          category: "other_veneer",
+          brand: rmFilmBrand.trim() || "Standard Film",
+          unit: "pieces",
+          sku: `FILM-${(rmFilmBrand.trim() || "STD").slice(0, 6).toUpperCase()}`,
+          grade: "2-Face Film",
+          description: "Phenolic Film Paper for Shuttering Plywood (2 faces/sheet)",
+          is_active: true,
+        },
+        parseFloat(rmFilmQty) || 0,
+        "pieces"
+      );
+
+      await upsertAndSeed(
+        {
+          name: `PF Glue (${rmGlueBrand.trim() || "Standard"})`,
+          category: "gum_resin",
+          brand: rmGlueBrand.trim() || "Standard Resin",
+          unit: "kg",
+          sku: `PF-${(rmGlueBrand.trim() || "STD").slice(0, 6).toUpperCase()}`,
+          grade: "PF",
+          description: "Phenol Formaldehyde (PF) Resin Glue",
+          is_active: true,
+        },
+        parseFloat(rmPfGlueQty) || 0,
+        "other"
+      );
+
+      await upsertAndSeed(
+        {
+          name: `MUF Glue (${rmGlueBrand.trim() || "Standard"})`,
+          category: "gum_resin",
+          brand: rmGlueBrand.trim() || "Standard Resin",
+          unit: "kg",
+          sku: `MUF-${(rmGlueBrand.trim() || "STD").slice(0, 6).toUpperCase()}`,
+          grade: "MUF",
+          description: "Melamine Urea Formaldehyde (MUF) Resin Glue",
+          is_active: true,
+        },
+        parseFloat(rmMufGlueQty) || 0,
+        "other"
+      );
+
+      await upsertAndSeed(
+        {
+          name: `Face Veneer 2-Face (${rmFaceBrand.trim() || "Gurjan"})`,
+          category: "face_veneer",
+          brand: rmFaceBrand.trim() || "Gurjan Face",
+          unit: "pieces",
+          sku: `FACE-${(rmFaceBrand.trim() || "STD").slice(0, 6).toUpperCase()}`,
+          grade: "2-Face",
+          description: "Face Veneer Sheets (2 faces per plywood sheet)",
+          is_active: true,
+        },
+        parseFloat(rmFaceQty) || 0,
+        "pieces"
+      );
+
+      triggerRefresh();
+      setRmGenOpen(false);
+      alert("Raw Materials [Film, PF/MUF Glue, Face Veneer] generated cleanly!");
+    } catch (err: any) {
+      alert("Error generating Raw Materials: " + (err?.message || err));
+    } finally {
+      setGeneratingRm(false);
+    }
+  };
+
   const productVariantsMap = useMemo(() => {
     const map = new Map<string, ProductVariant[]>();
     for (const v of variants) {
@@ -428,9 +625,19 @@ export function Products() {
     return map;
   }, [variants]);
 
+  const distinctBrands = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of products) {
+      const b = (p.brand || "").trim();
+      if (b) s.add(b);
+    }
+    return Array.from(s).sort();
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       if (categoryFilter !== "ALL" && p.category !== categoryFilter) return false;
+      if (brandFilter !== "ALL" && (p.brand || "").trim() !== brandFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = p.name.toLowerCase().includes(q);
@@ -441,7 +648,7 @@ export function Products() {
       }
       return true;
     });
-  }, [products, categoryFilter, searchQuery]);
+  }, [products, categoryFilter, brandFilter, searchQuery]);
 
   if (loading) {
     return (
@@ -468,12 +675,33 @@ export function Products() {
           <Button
             type="button"
             variant="outline"
-            disabled={seedingPresets}
-            onClick={handleSetupGlueAndFilmCatalog}
-            className="cursor-pointer border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+            onClick={() => {
+              setGenBrandName("Brand A");
+              setGenInitialPieces({});
+              setBrandGenOpen(true);
+            }}
+            className="cursor-pointer border-blue-500/40 text-blue-300 hover:bg-blue-500/10"
           >
             <Sparkles className="h-4 w-4 mr-2" />
-            {seedingPresets ? "Adding Specs..." : "Setup Glue (PF/MUF), Film & Weight Specs"}
+            Auto-Generate Brand Plywood
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setRmGenOpen(true)}
+            className="cursor-pointer border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+          >
+            <Layers className="h-4 w-4 mr-2" />
+            Auto-Generate R.M. (Film, Glue, Face)
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={seedingPresets}
+            onClick={handleSetupGlueAndFilmCatalog}
+            className="cursor-pointer border-muted text-muted-foreground hover:text-foreground"
+          >
+            {seedingPresets ? "Adding..." : "Quick Preset Pack"}
           </Button>
           <Button
             onClick={openAddProductModal}
@@ -494,6 +722,19 @@ export function Products() {
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-9 h-9 text-xs"
           />
+        </div>
+        <div className="w-full sm:w-48">
+          <Select value={brandFilter} onValueChange={setBrandFilter}>
+            <SelectTrigger className="h-9 text-xs">
+              <SelectValue placeholder="Brand Filter" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All Brands</SelectItem>
+              {distinctBrands.map((b) => (
+                <SelectItem key={b} value={b}>Brand: {b}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className="w-full sm:w-56">
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
@@ -1185,6 +1426,151 @@ export function Products() {
               {generatingVariants ? "Generating..." : `Create ${selectedSizes.length * selectedThicknesses.length} Variants`}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Auto-Generate Brand Plywood Dialog */}
+      <Dialog open={brandGenOpen} onOpenChange={setBrandGenOpen}>
+        <DialogContent className="sm:max-w-[580px] max-h-[88vh] overflow-y-auto">
+          <form onSubmit={handleGenerateBrandCatalog}>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-blue-400" />
+                Auto-Generate Brand Plywood Stock (30kg – 50kg)
+              </DialogTitle>
+              <DialogDescription>
+                Generate all standard plywood weight specs for any Brand and optionally enter opening No. of Pieces in stock.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Brand Name *</Label>
+                  <Input
+                    value={genBrandName}
+                    onChange={(e) => setGenBrandName(e.target.value)}
+                    placeholder="e.g. Brand A"
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Default Sheet Size</Label>
+                  <Select value={genSize} onValueChange={setGenSize}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {PLYWOOD_SIZES.map((s) => (
+                        <SelectItem key={s.value} value={s.value}>{s.label} ({s.sqft} sqft)</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">Select Weights &amp; Optional Initial Stock (Pieces)</Label>
+                <div className="space-y-2 rounded-lg border p-2.5 bg-muted/20">
+                  {PLYWOOD_GLUE_SPECS.map((spec) => {
+                    const checked = genSelectedSpecs.includes(spec.id);
+                    return (
+                      <div key={spec.id} className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 cursor-pointer flex-1">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setGenSelectedSpecs((prev) =>
+                                e.target.checked ? [...prev, spec.id] : prev.filter((id) => id !== spec.id)
+                              );
+                            }}
+                          />
+                          <span className="font-medium">{spec.label}</span>
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          placeholder="0 pcs"
+                          disabled={!checked || !selectedEntityId}
+                          value={genInitialPieces[spec.id] || ""}
+                          onChange={(e) => setGenInitialPieces((prev) => ({ ...prev, [spec.id]: e.target.value }))}
+                          className="h-7 w-28 text-xs font-mono"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                {!selectedEntityId && (
+                  <p className="text-[11px] text-amber-400">
+                    Tip: Select an Operating Business Entity in the header if you also want to seed initial stock pieces now.
+                  </p>
+                )}
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setBrandGenOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={generatingBrand} className="bg-blue-600 hover:bg-blue-500 text-white">
+                {generatingBrand ? "Generating..." : `Generate ${genSelectedSpecs.length} Brand Items`}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Auto-Generate Raw Materials Dialog (Film, Glue, Face) */}
+      <Dialog open={rmGenOpen} onOpenChange={setRmGenOpen}>
+        <DialogContent className="sm:max-w-[540px]">
+          <form onSubmit={handleGenerateRmCatalog}>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-amber-400" />
+                Auto-Generate Raw Materials [Film, Glue, Face]
+              </DialogTitle>
+              <DialogDescription>
+                Create branded Raw Material SKUs for Production &amp; Purchase and optionally seed initial stock quantities.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-3 text-xs">
+              <div className="grid grid-cols-3 gap-2 items-end">
+                <div className="col-span-2 space-y-1">
+                  <Label className="text-xs">Phenolic Film Brand</Label>
+                  <Input value={rmFilmBrand} onChange={(e) => setRmFilmBrand(e.target.value)} placeholder="e.g. Black Film / Supplier Brand" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Opening (pcs)</Label>
+                  <Input type="number" min="0" value={rmFilmQty} onChange={(e) => setRmFilmQty(e.target.value)} placeholder="0" disabled={!selectedEntityId} />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 items-end">
+                <div className="space-y-1">
+                  <Label className="text-xs">Glue / Resin Brand</Label>
+                  <Input value={rmGlueBrand} onChange={(e) => setRmGlueBrand(e.target.value)} placeholder="e.g. Resin Brand" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">PF Glue (kg)</Label>
+                  <Input type="number" min="0" value={rmPfGlueQty} onChange={(e) => setRmPfGlueQty(e.target.value)} placeholder="0" disabled={!selectedEntityId} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">MUF Glue (kg)</Label>
+                  <Input type="number" min="0" value={rmMufGlueQty} onChange={(e) => setRmMufGlueQty(e.target.value)} placeholder="0" disabled={!selectedEntityId} />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 items-end">
+                <div className="col-span-2 space-y-1">
+                  <Label className="text-xs">Face Veneer Brand / Species</Label>
+                  <Input value={rmFaceBrand} onChange={(e) => setRmFaceBrand(e.target.value)} placeholder="e.g. Gurjan / Okoume" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Opening (pcs)</Label>
+                  <Input type="number" min="0" value={rmFaceQty} onChange={(e) => setRmFaceQty(e.target.value)} placeholder="0" disabled={!selectedEntityId} />
+                </div>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRmGenOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={generatingRm} className="bg-amber-600 hover:bg-amber-500 text-white">
+                {generatingRm ? "Generating..." : "Generate Raw Materials"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

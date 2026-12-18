@@ -8,7 +8,7 @@ import { getBusinessEntities } from './inventory';
 export { getBusinessEntities };
 import type {
   Account, Voucher, VoucherLine, JournalEntry,
-  SalaryRecord, Employee, Partner, BankAccount,
+  SalaryRecord, Employee, Partner, BankAccount, PartyCreditWarning,
 } from './erp';
 import { parseVoucherReference, computeNextVoucherNumber } from './erp';
 
@@ -1219,4 +1219,120 @@ export async function getPnlSummary(params: {
   const netProfit = grossProfit - totalExpenses - totalSalary;
 
   return { totalSales, totalPurchase, totalExpenses: totalExpenses + totalSalary, grossProfit, netProfit };
+}
+
+export async function ensureTdsAccounts(): Promise<{ tdsPayableId: string; tdsReceivableId: string }> {
+  const existing = await getAccounts();
+  let payable = existing.find((a) => a.id === 'acc_tds_payable' || /tds payable/i.test(a.name));
+  let receivable = existing.find((a) => a.id === 'acc_tds_receivable' || /tds receivable/i.test(a.name));
+
+  if (!payable) {
+    const id = await upsertAccount({
+      id: 'acc_tds_payable',
+      name: 'TDS Payable',
+      account_type: 'liability',
+      sub_type: 'tax',
+      is_system: true,
+      is_active: true,
+    });
+    payable = { id, name: 'TDS Payable', account_type: 'liability', sub_type: 'tax', parent_id: null, is_system: true, is_active: true };
+  }
+  if (!receivable) {
+    const id = await upsertAccount({
+      id: 'acc_tds_receivable',
+      name: 'TDS Receivable (194Q/194C)',
+      account_type: 'asset',
+      sub_type: 'tax',
+      is_system: true,
+      is_active: true,
+    });
+    receivable = { id, name: 'TDS Receivable (194Q/194C)', account_type: 'asset', sub_type: 'tax', parent_id: null, is_system: true, is_active: true };
+  }
+
+  return { tdsPayableId: payable.id, tdsReceivableId: receivable.id };
+}
+
+/**
+ * Computes 30-day (or configured credit_period) overdue bills + credit limit warning
+ * across both posted Vouchers and Quick Credit Transactions for a party.
+ */
+export async function getPartyCreditWarning(
+  partyEntityId: string,
+  newBillDue: number = 0,
+  excludeVoucherId?: string | null
+): Promise<PartyCreditWarning | null> {
+  if (!partyEntityId || partyEntityId === 'none') return null;
+  const supabase = getSupabase();
+
+  const [entRes, vchRes, txnRes] = await Promise.all([
+    supabase.from('entities').select('*').eq('id', partyEntityId).single(),
+    supabase
+      .from('vouchers')
+      .select('id, voucher_type, voucher_date, balance_due, status')
+      .eq('party_entity_id', partyEntityId)
+      .eq('status', 'posted')
+      .gt('balance_due', 0),
+    supabase
+      .from('transactions')
+      .select('id, date, due_date, balance_due, total_amount, paid_amount, amount, custom_data')
+      .eq('entity_id', partyEntityId)
+      .gt('balance_due', 0),
+  ]);
+
+  if (entRes.error || !entRes.data) return null;
+  const entity = entRes.data as any;
+  const creditLimit = entity.credit_limit != null ? Number(entity.credit_limit) : null;
+  const creditPeriodDays = Number(entity.credit_period) > 0 ? Number(entity.credit_period) : 30;
+  const now = Date.now();
+  const msPerDay = 86400000;
+
+  let openCreditBalance = 0;
+  let overdueCount = 0;
+  let maxOverdueDays = 0;
+  let oldestMs = Infinity;
+
+  const inspectBill = (dueAmount: number, billDateStr?: string | null, dueDateStr?: string | null) => {
+    if (dueAmount <= 0) return;
+    openCreditBalance += dueAmount;
+
+    const billMs = billDateStr ? new Date(billDateStr).getTime() : NaN;
+    if (!Number.isNaN(billMs) && billMs < oldestMs) oldestMs = billMs;
+
+    const ageDays = !Number.isNaN(billMs) ? Math.floor((now - billMs) / msPerDay) : 0;
+    const dueMs = dueDateStr ? new Date(dueDateStr).getTime() : NaN;
+    const pastDueDate = !Number.isNaN(dueMs) && dueMs < now;
+
+    if (ageDays >= creditPeriodDays || pastDueDate) {
+      overdueCount++;
+      const daysOver = Math.max(ageDays, !Number.isNaN(dueMs) ? Math.floor((now - dueMs) / msPerDay) : 0);
+      if (daysOver > maxOverdueDays) maxOverdueDays = daysOver;
+    }
+  };
+
+  for (const v of (vchRes.data || []) as any[]) {
+    if (excludeVoucherId && v.id === excludeVoucherId) continue;
+    if (v.voucher_type !== 'sales' && v.voucher_type !== 'purchase') continue;
+    inspectBill(Number(v.balance_due) || 0, v.voucher_date, null);
+  }
+
+  for (const t of (txnRes.data || []) as any[]) {
+    if (t.custom_data?.is_credit_settlement) continue;
+    inspectBill(Number(t.balance_due) || 0, t.date, t.due_date);
+  }
+
+  openCreditBalance = Math.round(openCreditBalance * 100) / 100;
+  const exceedsCreditLimit = creditLimit != null && creditLimit > 0 && (openCreditBalance + Math.max(0, newBillDue)) > creditLimit;
+
+  return {
+    partyId: entity.id,
+    partyName: entity.name,
+    creditLimit,
+    creditPeriodDays,
+    openCreditBalance,
+    overdueCount,
+    maxOverdueDays,
+    oldestUnpaidDate: oldestMs < Infinity ? new Date(oldestMs).toISOString() : null,
+    hasOverdueWarning: overdueCount > 0,
+    exceedsCreditLimit,
+  };
 }

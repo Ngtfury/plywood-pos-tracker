@@ -89,7 +89,9 @@ const navGroups: NavGroup[] = [
   {
     label: "Reports",
     items: [
-      { name: "Reports", href: "/reports", icon: FileText },
+      { name: "Daybook (All)", href: "/reports?tab=daybook", icon: BookOpen },
+      { name: "Party Account Ledger", href: "/reports?tab=party", icon: Users },
+      { name: "Reports & P&L", href: "/reports", icon: FileText },
     ],
   },
   {

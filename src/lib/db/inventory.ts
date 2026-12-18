@@ -167,7 +167,17 @@ export async function upsertProductVariant(data: Partial<ProductVariant>, oldDat
     is_active: data.is_active !== false,
   };
   const { error } = await supabase.from('product_variants').upsert([row]);
-  if (error) { console.error('Error upserting product_variant:', error); throw error; }
+  if (error) {
+    if (error.message && error.message.toLowerCase().includes('thickness') && row.thickness != null) {
+      const valid = [25, 18, 16, 12, 9, 6];
+      row.thickness = valid.reduce((c, x) => (Math.abs(x - Number(row.thickness)) < Math.abs(c - Number(row.thickness)) ? x : c));
+      const { error: retryErr } = await supabase.from('product_variants').upsert([row]);
+      if (retryErr) { console.error('Error upserting product_variant:', retryErr); throw retryErr; }
+    } else {
+      console.error('Error upserting product_variant:', error);
+      throw error;
+    }
+  }
 
   await recordAuditLog({
     entity_type: 'product_variants',
@@ -260,7 +270,7 @@ export async function getStockBalances(
     .from('stock_balances')
     .select(`
       *,
-      products(name, category),
+      products(name, category, brand, unit, grade),
       product_variants(size, thickness, sqft_per_sheet),
       business_entities(name)
     `);
@@ -272,6 +282,9 @@ export async function getStockBalances(
     ...r,
     product_name: r.products?.name ?? undefined,
     product_category: r.products?.category ?? undefined,
+    product_brand: r.products?.brand ?? null,
+    product_unit: r.products?.unit ?? null,
+    product_grade: r.products?.grade ?? null,
     variant_size: r.product_variants?.size ?? null,
     variant_thickness: r.product_variants?.thickness ?? null,
     sqft_per_sheet: r.product_variants?.sqft_per_sheet ?? null,
@@ -391,7 +404,7 @@ export async function getStockMovements(params: {
     .from('stock_movements')
     .select(`
       *,
-      products(name),
+      products(name, brand),
       product_variants(size, thickness),
       business_entities(name)
     `)
@@ -409,6 +422,7 @@ export async function getStockMovements(params: {
   return ((data || []) as any[]).map(r => ({
     ...r,
     product_name: r.products?.name ?? undefined,
+    product_brand: r.products?.brand ?? null,
     variant_size: r.product_variants?.size ?? null,
     variant_thickness: r.product_variants?.thickness ?? null,
     business_entity_name: r.business_entities?.name ?? undefined,
