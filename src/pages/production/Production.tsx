@@ -303,7 +303,7 @@ export function Production() {
     setSelectedVariantId("");
     setSheetsProduced("");
     setSelectedVeneerId(faceVeneerProducts[0]?.id || "");
-    setRatio(2);
+    setRatio(defaultRatio || 2);
     setNotes("");
     setErrorMessage(null);
     setDialogOpen(true);
