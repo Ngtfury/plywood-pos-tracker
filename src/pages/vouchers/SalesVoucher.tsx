@@ -79,6 +79,9 @@ export function SalesVoucher() {
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>("");
   const [finalAmount, setFinalAmount] = useState<string>("");
   const [taxPercent, setTaxPercent] = useState<string>("0");
+  const [gstMode, setGstMode] = useState<"auto" | "cgst_sgst" | "igst">("auto");
+  const [cgstPercentInput, setCgstPercentInput] = useState<string>("0");
+  const [sgstPercentInput, setSgstPercentInput] = useState<string>("0");
   const [billDescription, setBillDescription] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
   const [customReference, setCustomReference] = useState<string>("");
@@ -162,6 +165,9 @@ export function SalesVoucher() {
     setSelectedBankAccountId("");
     setFinalAmount("");
     setTaxPercent("0");
+    setGstMode("auto");
+    setCgstPercentInput("0");
+    setSgstPercentInput("0");
     setBillDescription("");
     setNarration("");
     setCustomReference("");
@@ -275,15 +281,19 @@ export function SalesVoucher() {
 
   // ---- Automated Tax Split & Round Off Calculation (Final Amount Only) ----
   const enteredAmount = Math.max(0, parseFloat(finalAmount) || 0);
-  const avgTaxRate = Math.max(0, parseFloat(taxPercent) || 0);
-  const subtotal = Math.round(enteredAmount * 100) / 100;
-  const taxTotal = Math.round((subtotal * avgTaxRate) / 100 * 100) / 100;
+  const isInterState = gstMode === "igst" ? true : gstMode === "cgst_sgst" ? false : sellerState.code !== placeOfSupply.code;
 
-  // Intra-State (CGST + SGST) vs Inter-State (IGST)
-  const isInterState = sellerState.code !== placeOfSupply.code;
+  const avgTaxRate = isInterState
+    ? Math.max(0, parseFloat(taxPercent) || 0)
+    : gstMode === "cgst_sgst"
+      ? Math.max(0, (parseFloat(cgstPercentInput) || 0) + (parseFloat(sgstPercentInput) || 0))
+      : Math.max(0, parseFloat(taxPercent) || 0);
+
+  const subtotal = Math.round(enteredAmount * 100) / 100;
 
   const taxSplit: VoucherTaxSplit = useMemo(() => {
     if (isInterState) {
+      const igstAmt = Math.round(((subtotal * avgTaxRate) / 100) * 100) / 100;
       return {
         isInterState: true,
         taxPercent: avgTaxRate,
@@ -292,22 +302,29 @@ export function SalesVoucher() {
         sgstPercent: 0,
         sgstAmount: 0,
         igstPercent: avgTaxRate,
-        igstAmount: Math.round(taxTotal * 100) / 100,
+        igstAmount: igstAmt,
         sellerStateCode: sellerState.code,
         sellerStateName: sellerState.name,
         placeOfSupplyCode: placeOfSupply.code,
         placeOfSupplyName: placeOfSupply.name,
       };
     } else {
-      const halfRate = Math.round((avgTaxRate / 2) * 10) / 10;
-      const cgstAmt = Math.round((taxTotal / 2) * 100) / 100;
-      const sgstAmt = Math.round((taxTotal - cgstAmt) * 100) / 100;
+      const cgstPct =
+        gstMode === "cgst_sgst"
+          ? Math.max(0, parseFloat(cgstPercentInput) || 0)
+          : Math.round((avgTaxRate / 2) * 100) / 100;
+      const sgstPct =
+        gstMode === "cgst_sgst"
+          ? Math.max(0, parseFloat(sgstPercentInput) || 0)
+          : Math.round((avgTaxRate / 2) * 100) / 100;
+      const cgstAmt = Math.round(((subtotal * cgstPct) / 100) * 100) / 100;
+      const sgstAmt = Math.round(((subtotal * sgstPct) / 100) * 100) / 100;
       return {
         isInterState: false,
-        taxPercent: avgTaxRate,
-        cgstPercent: halfRate,
+        taxPercent: Math.round((cgstPct + sgstPct) * 100) / 100,
+        cgstPercent: cgstPct,
         cgstAmount: cgstAmt,
-        sgstPercent: halfRate,
+        sgstPercent: sgstPct,
         sgstAmount: sgstAmt,
         igstPercent: 0,
         igstAmount: 0,
@@ -317,7 +334,9 @@ export function SalesVoucher() {
         placeOfSupplyName: placeOfSupply.name,
       };
     }
-  }, [isInterState, avgTaxRate, taxTotal, sellerState, placeOfSupply]);
+  }, [isInterState, gstMode, avgTaxRate, cgstPercentInput, sgstPercentInput, subtotal, sellerState, placeOfSupply]);
+
+  const taxTotal = Math.round((taxSplit.cgstAmount + taxSplit.sgstAmount + taxSplit.igstAmount) * 100) / 100;
 
   // Automated Round Off to nearest Rupee
   const exactGrandTotal = Math.round((subtotal + taxTotal) * 100) / 100;
@@ -497,9 +516,25 @@ export function SalesVoucher() {
       }
 
       setFinalAmount(String(full.subtotal ?? full.total_amount ?? 0));
-      setTaxPercent(
-        full.subtotal > 0 ? String(Math.round((Number(full.tax_amount || 0) / Number(full.subtotal)) * 100)) : "0"
-      );
+      const restoredPct = full.subtotal > 0 ? Math.round((Number(full.tax_amount || 0) / Number(full.subtotal)) * 10000) / 100 : 0;
+      if (meta.taxSplit) {
+        if (meta.taxSplit.isInterState) {
+          setGstMode("igst");
+          setTaxPercent(String(meta.taxSplit.igstPercent ?? restoredPct));
+          setCgstPercentInput("0");
+          setSgstPercentInput("0");
+        } else {
+          setGstMode("cgst_sgst");
+          setCgstPercentInput(String(meta.taxSplit.cgstPercent ?? restoredPct / 2));
+          setSgstPercentInput(String(meta.taxSplit.sgstPercent ?? restoredPct / 2));
+          setTaxPercent(String(meta.taxSplit.taxPercent ?? restoredPct));
+        }
+      } else {
+        setGstMode("auto");
+        setTaxPercent(String(restoredPct));
+        setCgstPercentInput(String(restoredPct / 2));
+        setSgstPercentInput(String(restoredPct / 2));
+      }
       setBillDescription(full.lines?.[0]?.description || "");
       setOpen(true);
     } catch (err: any) {
@@ -1291,17 +1326,28 @@ export function SalesVoucher() {
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">GST / Tax % (Optional)</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  max="28"
-                  step="0.5"
-                  placeholder="0"
-                  value={taxPercent}
-                  onChange={(e) => setTaxPercent(e.target.value)}
-                  className="h-9 text-xs font-mono"
-                />
+                <Label className="text-xs">GST Option</Label>
+                <Select
+                  value={gstMode}
+                  onValueChange={(val: "auto" | "cgst_sgst" | "igst") => {
+                    setGstMode(val);
+                    const totalPct = parseFloat(taxPercent) || 0;
+                    if (val === "cgst_sgst") {
+                      const half = Math.round((totalPct / 2) * 100) / 100;
+                      setCgstPercentInput(String(half));
+                      setSgstPercentInput(String(half));
+                    }
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto (State-based)</SelectItem>
+                    <SelectItem value="cgst_sgst">CGST + SGST (Intra-State)</SelectItem>
+                    <SelectItem value="igst">IGST (Inter-State)</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Bill Description (Optional)</Label>
@@ -1311,6 +1357,103 @@ export function SalesVoucher() {
                   onChange={(e) => setBillDescription(e.target.value)}
                   className="h-9 text-xs"
                 />
+              </div>
+            </div>
+
+            {/* GST, CGST & SGST Rate Controls */}
+            <div className="rounded-md border border-border/70 bg-muted/15 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold">GST / CGST / SGST Rate</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[0, 5, 12, 18, 28].map((rate) => {
+                    const isSelected = Math.abs(avgTaxRate - rate) < 0.01;
+                    return (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => {
+                          setTaxPercent(String(rate));
+                          const half = Math.round((rate / 2) * 100) / 100;
+                          setCgstPercentInput(String(half));
+                          setSgstPercentInput(String(half));
+                        }}
+                        className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                          isSelected
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-background hover:bg-muted border-border text-muted-foreground"
+                        }`}
+                      >
+                        {rate}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Total GST %</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="28"
+                    step="0.5"
+                    placeholder="0"
+                    value={gstMode === "cgst_sgst" ? String(avgTaxRate) : taxPercent}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTaxPercent(val);
+                      const num = parseFloat(val) || 0;
+                      const half = Math.round((num / 2) * 100) / 100;
+                      setCgstPercentInput(String(half));
+                      setSgstPercentInput(String(half));
+                    }}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+
+                {!isInterState && (
+                  <>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">CGST % (Central)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="14"
+                        step="0.25"
+                        placeholder="0"
+                        value={gstMode === "cgst_sgst" ? cgstPercentInput : String(taxSplit.cgstPercent)}
+                        onChange={(e) => {
+                          setGstMode("cgst_sgst");
+                          const c = e.target.value;
+                          setCgstPercentInput(c);
+                          const total = Math.round(((parseFloat(c) || 0) + (parseFloat(sgstPercentInput) || 0)) * 100) / 100;
+                          setTaxPercent(String(total));
+                        }}
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">SGST % (State)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="14"
+                        step="0.25"
+                        placeholder="0"
+                        value={gstMode === "cgst_sgst" ? sgstPercentInput : String(taxSplit.sgstPercent)}
+                        onChange={(e) => {
+                          setGstMode("cgst_sgst");
+                          const s = e.target.value;
+                          setSgstPercentInput(s);
+                          const total = Math.round(((parseFloat(cgstPercentInput) || 0) + (parseFloat(s) || 0)) * 100) / 100;
+                          setTaxPercent(String(total));
+                        }}
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
