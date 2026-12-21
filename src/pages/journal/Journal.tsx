@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, Fragment } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
 import { IosLoadingView } from "@/components/ui/IosSpinner";
@@ -17,9 +17,9 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import {
-  BookOpen, PlusCircle, Trash2, CheckCircle2, AlertCircle, Ban, ChevronDown, ChevronRight, Pencil
+  BookOpen, PlusCircle, Trash2, CheckCircle2, AlertCircle, Ban, ChevronDown, ChevronRight, Pencil, Wallet, CreditCard, Sparkles
 } from "lucide-react";
-import type { JournalEntry, Account } from "@/lib/db/erp";
+import type { JournalEntry, Account, BankAccount } from "@/lib/db/erp";
 import {
   getJournalEntries,
   insertJournalEntry,
@@ -27,7 +27,87 @@ import {
   cancelJournalEntry,
   deleteJournalEntry,
   getAccounts,
+  getBankAccounts,
 } from "@/lib/db/accounting";
+
+const PAYFOR_TAG_RE = /\[PAYFOR:([^\]]+)\]/;
+const PAYMODE_TAG_RE = /^Part Payment \[([^\]]+)\]\s*/;
+
+function extractPayForParentId(narration?: string | null): string | null {
+  if (!narration) return null;
+  const m = narration.match(PAYFOR_TAG_RE);
+  return m ? m[1].trim() : null;
+}
+
+function stripPayForTag(narration?: string | null): string {
+  if (!narration) return "";
+  return narration.replace(PAYFOR_TAG_RE, "").trim();
+}
+
+function parsePaymentModeFromChild(entry: JournalEntry): { mode: string; note: string } {
+  const cleaned = stripPayForTag(entry.narration);
+  const modeMatch = cleaned.match(PAYMODE_TAG_RE);
+  if (modeMatch) {
+    return {
+      mode: modeMatch[1].trim(),
+      note: cleaned.replace(PAYMODE_TAG_RE, "").trim(),
+    };
+  }
+  const creditLine = (entry.lines || []).find((l) => Number(l.credit_amount) > 0);
+  const accId = creditLine?.account_id || "";
+  const accName = creditLine?.account_name || "";
+  const mode =
+    accId === "acc_cash" || /cash/i.test(accName)
+      ? "Cash in Hand"
+      : accId === "acc_bank" || /bank/i.test(accName)
+        ? "Bank Transfer"
+        : accName || "Payment";
+  return { mode, note: cleaned };
+}
+
+function isLiabilityAccount(
+  accountId: string,
+  accountType?: string | null,
+  accountName?: string | null
+): boolean {
+  const typeLower = (accountType || "").toLowerCase();
+  if (typeLower === "liability") return true;
+  if (typeLower && typeLower !== "liability") return false;
+  return (
+    accountId === "acc_partner_payable" ||
+    accountId === "acc_salary_payable" ||
+    accountId === "acc_payable" ||
+    /payable/i.test(accountName || "") ||
+    /payable/i.test(accountId)
+  );
+}
+
+interface PayableMeta {
+  bookedAmount: number;
+  paidAmount: number;
+  remainingBalance: number;
+  status: "UNPAID" | "PARTIAL" | "PAID";
+  primaryLiabilityAccountId: string;
+  primaryLiabilityAccountName: string;
+  liabilityAccountIds: Set<string>;
+  childPayments: Array<{
+    entry: JournalEntry;
+    amount: number;
+    runningBalance: number;
+    mode: string;
+    note: string;
+  }>;
+}
+
+interface LiabilityAccountSummary {
+  accountId: string;
+  accountName: string;
+  booked: number;
+  paid: number;
+  remaining: number;
+  openCount: number;
+  totalCount: number;
+}
 
 interface FormJournalLine {
   id: string;
@@ -67,9 +147,10 @@ export function Journal() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deletingBulk, setDeletingBulk] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
 
-  // Modal State
+  // Modal State (New / Edit Journal)
   const [dialogOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingJournal, setEditingJournal] = useState<JournalEntry | null>(null);
@@ -78,15 +159,27 @@ export function Journal() {
   const [narration, setNarration] = useState("");
   const [lines, setLines] = useState<FormJournalLine[]>([emptyDebitLine(), emptyCreditLine()]);
 
+  // Part Payment Modal State
+  const [partPayTarget, setPartPayTarget] = useState<JournalEntry | null>(null);
+  const [partPayDate, setPartPayDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [partPayAmount, setPartPayAmount] = useState("");
+  const [partPayMode, setPartPayMode] = useState<"cash" | "bank" | "upi">("cash");
+  const [partPayBankId, setPartPayBankId] = useState<string>("");
+  const [partPayRef, setPartPayRef] = useState("");
+  const [partPayNote, setPartPayNote] = useState("");
+  const [partPaySaving, setPartPaySaving] = useState(false);
+
   const loadData = () => {
     setLoading(true);
     Promise.all([
       getJournalEntries({ businessEntityId: selectedEntityId || undefined }),
       getAccounts(),
+      getBankAccounts(selectedEntityId || undefined).catch(() => [] as BankAccount[]),
     ])
-      .then(([jList, accList]) => {
+      .then(([jList, accList, bankList]) => {
         setEntries(jList);
         setAccounts(accList);
+        setBankAccounts(bankList);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -255,6 +348,253 @@ export function Journal() {
     return entries.reduce((s, e) => s + (Number(e.total_debit) || 0), 0);
   }, [entries]);
 
+  const accountMap = useMemo(() => {
+    const m = new Map<string, Account>();
+    for (const a of accounts) m.set(a.id, a);
+    return m;
+  }, [accounts]);
+
+  const { payableMap, childParentMap, liabilitySummaries } = useMemo(() => {
+    const pMap = new Map<string, PayableMeta>();
+    const cMap = new Map<string, string>();
+    const childrenByParent = new Map<string, JournalEntry[]>();
+
+    for (const entry of entries) {
+      const parentId = extractPayForParentId(entry.narration);
+      if (parentId) {
+        cMap.set(entry.id, parentId);
+        const list = childrenByParent.get(parentId) || [];
+        list.push(entry);
+        childrenByParent.set(parentId, list);
+      }
+    }
+
+    const summaryByAcc = new Map<string, LiabilityAccountSummary>();
+
+    for (const entry of entries) {
+      if (cMap.has(entry.id)) continue;
+      if (!entry.lines || entry.lines.length === 0) continue;
+
+      const liabilityCredits = entry.lines.filter((l) => {
+        if (Number(l.credit_amount) <= 0) return false;
+        const acc = accountMap.get(l.account_id);
+        return isLiabilityAccount(
+          l.account_id,
+          l.account_type || acc?.account_type,
+          l.account_name || acc?.name
+        );
+      });
+
+      if (liabilityCredits.length === 0) continue;
+
+      const bookedAmount =
+        Math.round(
+          liabilityCredits.reduce((s, l) => s + (Number(l.credit_amount) || 0), 0) * 100
+        ) / 100;
+      if (bookedAmount <= 0) continue;
+
+      const primaryLine = [...liabilityCredits].sort(
+        (a, b) => Number(b.credit_amount) - Number(a.credit_amount)
+      )[0];
+      const primaryAcc = accountMap.get(primaryLine.account_id);
+      const primaryAccountId = primaryLine.account_id;
+      const primaryAccountName =
+        primaryLine.account_name || primaryAcc?.name || primaryAccountId;
+      const liabilityAccountIds = new Set(liabilityCredits.map((l) => l.account_id));
+
+      const rawChildren = [...(childrenByParent.get(entry.id) || [])].sort((a, b) => {
+        const dateCmp = (a.entry_date || "").localeCompare(b.entry_date || "");
+        if (dateCmp !== 0) return dateCmp;
+        return a.id.localeCompare(b.id);
+      });
+
+      let cumulativePaid = 0;
+      const childPayments = rawChildren.map((child) => {
+        const matchingDebit = (child.lines || [])
+          .filter((l) => liabilityAccountIds.has(l.account_id) && Number(l.debit_amount) > 0)
+          .reduce((s, l) => s + (Number(l.debit_amount) || 0), 0);
+        const amount =
+          matchingDebit > 0
+            ? Math.round(matchingDebit * 100) / 100
+            : Math.round((Number(child.total_debit) || 0) * 100) / 100;
+
+        if (child.status !== "cancelled") {
+          cumulativePaid = Math.round((cumulativePaid + amount) * 100) / 100;
+        }
+        const { mode, note } = parsePaymentModeFromChild(child);
+        return {
+          entry: child,
+          amount,
+          runningBalance: Math.max(0, Math.round((bookedAmount - cumulativePaid) * 100) / 100),
+          mode,
+          note,
+        };
+      });
+
+      const paidAmount = Math.round(cumulativePaid * 100) / 100;
+      const remainingBalance = Math.max(0, Math.round((bookedAmount - paidAmount) * 100) / 100);
+      const status: PayableMeta["status"] =
+        paidAmount <= 0.005 ? "UNPAID" : remainingBalance <= 0.005 ? "PAID" : "PARTIAL";
+
+      pMap.set(entry.id, {
+        bookedAmount,
+        paidAmount,
+        remainingBalance,
+        status,
+        primaryLiabilityAccountId: primaryAccountId,
+        primaryLiabilityAccountName: primaryAccountName,
+        liabilityAccountIds,
+        childPayments,
+      });
+
+      if (entry.status !== "cancelled") {
+        const existing = summaryByAcc.get(primaryAccountId) || {
+          accountId: primaryAccountId,
+          accountName: primaryAccountName,
+          booked: 0,
+          paid: 0,
+          remaining: 0,
+          openCount: 0,
+          totalCount: 0,
+        };
+        existing.booked = Math.round((existing.booked + bookedAmount) * 100) / 100;
+        existing.paid = Math.round((existing.paid + paidAmount) * 100) / 100;
+        existing.remaining = Math.round((existing.remaining + remainingBalance) * 100) / 100;
+        existing.totalCount += 1;
+        if (remainingBalance > 0.005) existing.openCount += 1;
+        summaryByAcc.set(primaryAccountId, existing);
+      }
+    }
+
+    const summaries = Array.from(summaryByAcc.values()).sort(
+      (a, b) => b.remaining - a.remaining || b.booked - a.booked
+    );
+
+    return { payableMap: pMap, childParentMap: cMap, liabilitySummaries: summaries };
+  }, [entries, accountMap]);
+
+  const applyPartnerSalaryTemplate = () => {
+    const expAcc =
+      accounts.find((a) => a.id === "acc_partner_remun") ||
+      accounts.find((a) => a.account_type === "expense" && /partner/i.test(a.name)) ||
+      accounts.find((a) => a.id === "acc_salary_expense");
+    const liabAcc =
+      accounts.find((a) => a.id === "acc_partner_payable") ||
+      accounts.find((a) => a.account_type === "liability" && /partner/i.test(a.name)) ||
+      accounts.find((a) => a.id === "acc_salary_payable");
+
+    setNarration("Partner Salary / Remuneration booked");
+    const now = Date.now();
+    setLines([
+      {
+        id: `jl_${now}_1`,
+        account_id: expAcc?.id || "",
+        debit_amount: 0,
+        credit_amount: 0,
+        narration: "Partner remuneration expense",
+      },
+      {
+        id: `jl_${now}_2`,
+        account_id: liabAcc?.id || "",
+        debit_amount: 0,
+        credit_amount: 0,
+        narration: "Partner remuneration payable",
+      },
+    ]);
+  };
+
+  const openPartPaymentModal = (j: JournalEntry) => {
+    const meta = payableMap.get(j.id);
+    if (!meta || meta.remainingBalance <= 0.005) return;
+    setPartPayTarget(j);
+    setPartPayDate(new Date().toISOString().split("T")[0]);
+    setPartPayAmount(String(meta.remainingBalance));
+    setPartPayMode("cash");
+    setPartPayBankId(bankAccounts[0]?.id || "");
+    setPartPayRef("");
+    setPartPayNote("");
+  };
+
+  const partPayTargetMeta = partPayTarget ? payableMap.get(partPayTarget.id) || null : null;
+  const partPayNumericAmount = Math.round((parseFloat(partPayAmount) || 0) * 100) / 100;
+  const partPayBalanceAfter = partPayTargetMeta
+    ? Math.max(0, Math.round((partPayTargetMeta.remainingBalance - partPayNumericAmount) * 100) / 100)
+    : 0;
+
+  const handleSavePartPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!partPayTarget || !partPayTargetMeta) return;
+    const entityId = partPayTarget.business_entity_id || selectedEntityId;
+    if (!entityId) {
+      alert("Please select an Operating Business Entity first.");
+      return;
+    }
+    if (partPayNumericAmount <= 0) {
+      alert("Enter a valid payment amount greater than 0.");
+      return;
+    }
+    if (partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01) {
+      alert(
+        `Payment amount (₹${partPayNumericAmount.toLocaleString()}) exceeds remaining balance (₹${partPayTargetMeta.remainingBalance.toLocaleString()}).`
+      );
+      return;
+    }
+
+    const selectedBank = bankAccounts.find((b) => b.id === partPayBankId);
+    const modeLabel =
+      partPayMode === "cash"
+        ? "Cash in Hand"
+        : partPayMode === "upi"
+          ? selectedBank
+            ? `UPI - ${selectedBank.bank_name}`
+            : "UPI"
+          : selectedBank
+            ? `Bank Transfer - ${selectedBank.bank_name}`
+            : "Bank Transfer";
+
+    const creditAccountId = partPayMode === "cash" ? "acc_cash" : "acc_bank";
+    const cleanedNote = partPayNote.trim();
+    const composedNarration = [
+      `Part Payment [${modeLabel}]`,
+      cleanedNote || `Against: ${stripPayForTag(partPayTarget.narration)}`,
+      `[PAYFOR:${partPayTarget.id}]`,
+    ].join(" ");
+
+    setPartPaySaving(true);
+    try {
+      await insertJournalEntry({
+        business_entity_id: entityId,
+        entry_date: partPayDate + "T12:00:00Z",
+        reference: partPayRef.trim() || partPayTarget.reference || null,
+        narration: composedNarration,
+        lines: [
+          {
+            account_id: partPayTargetMeta.primaryLiabilityAccountId,
+            debit_amount: partPayNumericAmount,
+            credit_amount: 0,
+            narration: `Settlement (${modeLabel})${cleanedNote ? ` - ${cleanedNote}` : ""}`,
+          },
+          {
+            account_id: creditAccountId,
+            debit_amount: 0,
+            credit_amount: partPayNumericAmount,
+            narration: `Paid via ${modeLabel}${partPayRef.trim() ? ` (Ref: ${partPayRef.trim()})` : ""}`,
+          },
+        ],
+      });
+
+      const parentId = partPayTarget.id;
+      setPartPayTarget(null);
+      setExpandedEntries((prev) => ({ ...prev, [parentId]: true }));
+      triggerRefresh();
+      await loadData();
+    } catch (err: any) {
+      alert("Failed to record part payment: " + (err?.message || err));
+    } finally {
+      setPartPaySaving(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -347,10 +687,81 @@ export function Journal() {
         </Card>
       </div>
 
+      {/* Liability / Payable Balance Summary Cards */}
+      {liabilitySummaries.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Wallet className="h-3.5 w-3.5 text-amber-400" />
+              Payable / Liability Balance Tracker (Part-by-Part)
+            </h3>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {liabilitySummaries.map((sum) => {
+              const pct = sum.booked > 0 ? Math.min(100, Math.round((sum.paid / sum.booked) * 100)) : 0;
+              return (
+                <Card key={sum.accountId} className="border-amber-500/20 bg-amber-500/5">
+                  <CardContent className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold leading-tight">{sum.accountName}</p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          {sum.openCount > 0
+                            ? `${sum.openCount} open of ${sum.totalCount} entr${sum.totalCount === 1 ? "y" : "ies"}`
+                            : `All ${sum.totalCount} settled`}
+                        </p>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className={
+                          sum.remaining <= 0.005
+                            ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]"
+                            : "border-amber-500/40 text-amber-400 bg-amber-500/10 text-[10px]"
+                        }
+                      >
+                        {sum.remaining <= 0.005 ? "SETTLED" : `${pct}% PAID`}
+                      </Badge>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                      <div>
+                        <p className="text-[10px] text-muted-foreground">Booked</p>
+                        <p className="font-mono font-semibold">₹{sum.booked.toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-muted-foreground">Paid</p>
+                        <p className="font-mono font-semibold text-emerald-400">₹{sum.paid.toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-muted-foreground">Balance</p>
+                        <p
+                          className={`font-mono font-bold ${
+                            sum.remaining <= 0.005 ? "text-emerald-400" : "text-amber-400"
+                          }`}
+                        >
+                          ₹{sum.remaining.toLocaleString()}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          sum.remaining <= 0.005 ? "bg-emerald-500" : "bg-amber-400"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Journal Entry Register</CardTitle>
-          <CardDescription>Click any row to view its line-by-line debit and credit accounts.</CardDescription>
+          <CardDescription>Click any row to view its line-by-line debit/credit breakdown and part payment history.</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <Table>
@@ -372,6 +783,7 @@ export function Journal() {
                 <TableHead>Narration</TableHead>
                 <TableHead className="text-right">Debit Total (₹)</TableHead>
                 <TableHead className="text-right">Credit Total (₹)</TableHead>
+                <TableHead className="text-right">Paid / Balance</TableHead>
                 <TableHead>Balanced</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
@@ -380,17 +792,19 @@ export function Journal() {
             <TableBody>
               {entries.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
                     No journal entries recorded. Click "New Journal Entry" to log manual accounting adjustments.
                   </TableCell>
                 </TableRow>
               ) : (
                 entries.map((j) => {
                   const isExpanded = Boolean(expandedEntries[j.id]);
+                  const payMeta = payableMap.get(j.id);
+                  const isChildPay = childParentMap.has(j.id);
+                  const displayNarration = stripPayForTag(j.narration);
                   return (
-                    <>
+                    <Fragment key={j.id}>
                       <TableRow
-                        key={j.id}
                         className="hover:bg-muted/40 cursor-pointer"
                         onClick={() => toggleExpand(j.id)}
                       >
@@ -415,12 +829,66 @@ export function Journal() {
                         </TableCell>
                         <TableCell className="text-xs font-mono">{new Date(j.entry_date).toLocaleDateString()}</TableCell>
                         <TableCell className="text-xs font-mono text-muted-foreground">{j.reference || "—"}</TableCell>
-                        <TableCell className="text-xs font-semibold max-w-[260px] truncate">{j.narration}</TableCell>
+                        <TableCell className="text-xs font-semibold max-w-[260px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {isChildPay && (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-sky-500/40 text-sky-400 bg-sky-500/10 text-[9px] px-1.5 py-0"
+                              >
+                                PART PAY
+                              </Badge>
+                            )}
+                            <span className="truncate">{displayNarration}</span>
+                          </div>
+                        </TableCell>
                         <TableCell className="text-right font-bold text-xs">
                           ₹{Number(j.total_debit).toLocaleString()}
                         </TableCell>
                         <TableCell className="text-right font-bold text-xs">
                           ₹{Number(j.total_credit).toLocaleString()}
+                        </TableCell>
+                        <TableCell className="text-right text-xs">
+                          {payMeta ? (
+                            <div className="flex flex-col items-end gap-0.5 leading-tight">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[11px] text-emerald-400">
+                                  ₹{payMeta.paidAmount.toLocaleString()}
+                                </span>
+                                <span className="text-[10px] text-muted-foreground">/</span>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  ₹{payMeta.bookedAmount.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`font-mono text-[10px] font-semibold ${
+                                    payMeta.remainingBalance <= 0.005
+                                      ? "text-emerald-400"
+                                      : "text-amber-400"
+                                  }`}
+                                >
+                                  Bal: ₹{payMeta.remainingBalance.toLocaleString()}
+                                </span>
+                                <Badge
+                                  variant="outline"
+                                  className={
+                                    payMeta.status === "PAID"
+                                      ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[9px] px-1 py-0"
+                                      : payMeta.status === "PARTIAL"
+                                        ? "border-amber-500/40 text-amber-400 bg-amber-500/10 text-[9px] px-1 py-0"
+                                        : "border-rose-500/40 text-rose-400 bg-rose-500/10 text-[9px] px-1 py-0"
+                                  }
+                                >
+                                  {payMeta.status}
+                                </Badge>
+                              </div>
+                            </div>
+                          ) : isChildPay ? (
+                            <span className="text-[10px] text-sky-400">Applied</span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]">
@@ -443,6 +911,17 @@ export function Journal() {
                           <div className="flex items-center justify-end gap-1">
                             {j.status === "posted" ? (
                               <>
+                                {payMeta && payMeta.remainingBalance > 0.005 && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => openPartPaymentModal(j)}
+                                    className="h-7 text-xs border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                                    title="Record Part Payment"
+                                  >
+                                    <CreditCard className="h-3.5 w-3.5 mr-1" /> Pay Part
+                                  </Button>
+                                )}
                                 <Button
                                   variant="ghost"
                                   size="sm"
@@ -481,7 +960,7 @@ export function Journal() {
                       {/* Expanded Sub-table */}
                       {isExpanded && j.lines && (
                         <TableRow className="bg-muted/20">
-                          <TableCell colSpan={9} className="p-4">
+                          <TableCell colSpan={11} className="p-4 space-y-3">
                             <div className="rounded-lg border border-border/80 bg-background/60 p-3 space-y-2">
                               <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                                 Journal Breakdown Lines
@@ -513,10 +992,121 @@ export function Journal() {
                                 </TableBody>
                               </Table>
                             </div>
+
+                            {/* Part Payment History Sub-Table */}
+                            {payMeta && (
+                              <div className="rounded-lg border border-emerald-500/20 bg-background/60 p-3 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                                      <Wallet className="h-3.5 w-3.5" /> Part Payment History ({payMeta.primaryLiabilityAccountName})
+                                    </h4>
+                                    <div className="flex items-center gap-2 text-[11px] font-mono">
+                                      <span className="text-muted-foreground">
+                                        Booked: <strong className="text-foreground">₹{payMeta.bookedAmount.toLocaleString()}</strong>
+                                      </span>
+                                      <span className="text-muted-foreground">
+                                        Paid: <strong className="text-emerald-400">₹{payMeta.paidAmount.toLocaleString()}</strong>
+                                      </span>
+                                      <span className="text-muted-foreground">
+                                        Remaining:{" "}
+                                        <strong
+                                          className={
+                                            payMeta.remainingBalance <= 0.005 ? "text-emerald-400" : "text-amber-400"
+                                          }
+                                        >
+                                          ₹{payMeta.remainingBalance.toLocaleString()}
+                                        </strong>
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {j.status === "posted" && payMeta.remainingBalance > 0.005 && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      onClick={() => openPartPaymentModal(j)}
+                                      className="h-7 text-xs bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                                    >
+                                      <PlusCircle className="h-3.5 w-3.5 mr-1" /> Record Part Payment
+                                    </Button>
+                                  )}
+                                </div>
+
+                                {payMeta.childPayments.length === 0 ? (
+                                  <p className="text-xs text-muted-foreground py-2">
+                                    No part payments recorded yet. Click "Pay Part" to settle this payable in installments.
+                                  </p>
+                                ) : (
+                                  <Table>
+                                    <TableHeader>
+                                      <TableRow>
+                                        <TableHead>Date</TableHead>
+                                        <TableHead>Mode / Bank</TableHead>
+                                        <TableHead>Note</TableHead>
+                                        <TableHead className="text-right">Paid (₹)</TableHead>
+                                        <TableHead className="text-right">Running Balance (₹)</TableHead>
+                                        <TableHead className="text-right">Actions</TableHead>
+                                      </TableRow>
+                                    </TableHeader>
+                                    <TableBody>
+                                      {payMeta.childPayments.map((cp) => (
+                                        <TableRow key={cp.entry.id}>
+                                          <TableCell className="text-xs font-mono">
+                                            {new Date(cp.entry.entry_date).toLocaleDateString()}
+                                          </TableCell>
+                                          <TableCell className="text-xs">
+                                            <Badge variant="outline" className="text-[10px]">
+                                              {cp.mode}
+                                            </Badge>
+                                          </TableCell>
+                                          <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
+                                            {cp.note || "—"}
+                                          </TableCell>
+                                          <TableCell className="text-right text-xs font-mono font-bold text-emerald-400">
+                                            {cp.entry.status === "cancelled" ? (
+                                              <span className="line-through text-muted-foreground">
+                                                ₹{cp.amount.toLocaleString()}
+                                              </span>
+                                            ) : (
+                                              `₹${cp.amount.toLocaleString()}`
+                                            )}
+                                          </TableCell>
+                                          <TableCell className="text-right text-xs font-mono font-semibold text-amber-400">
+                                            ₹{cp.runningBalance.toLocaleString()}
+                                          </TableCell>
+                                          <TableCell className="text-right">
+                                            <div className="flex items-center justify-end gap-1">
+                                              <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() => openEditJournal(cp.entry)}
+                                                className="h-6 text-[11px] text-muted-foreground hover:text-primary"
+                                                title="Edit Part Payment"
+                                              >
+                                                <Pencil className="h-3 w-3 mr-1" /> Edit
+                                              </Button>
+                                              <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                onClick={() => handleDelete(cp.entry)}
+                                                className="h-6 w-6 text-muted-foreground hover:text-rose-400 cursor-pointer"
+                                                title="Delete Part Payment"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </Button>
+                                            </div>
+                                          </TableCell>
+                                        </TableRow>
+                                      ))}
+                                    </TableBody>
+                                  </Table>
+                                )}
+                              </div>
+                            )}
                           </TableCell>
                         </TableRow>
                       )}
-                    </>
+                    </Fragment>
                   );
                 })
               )}
@@ -542,6 +1132,23 @@ export function Journal() {
             </DialogHeader>
 
             <div className="space-y-4 py-3 text-xs">
+              {!editingJournal && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-amber-500/30 bg-amber-500/5 px-3 py-2">
+                  <span className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
+                    <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Quick Template:
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={applyPartnerSalaryTemplate}
+                    className="h-6 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/10 cursor-pointer"
+                  >
+                    Partner Salary Template
+                  </Button>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">Entry Date *</Label>
@@ -710,6 +1317,214 @@ export function Journal() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Record Part Payment Modal */}
+      <Dialog
+        open={Boolean(partPayTarget && partPayTargetMeta)}
+        onOpenChange={(open) => {
+          if (!open) setPartPayTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[520px] max-h-[90vh] overflow-y-auto">
+          {partPayTarget && partPayTargetMeta && (
+            <form onSubmit={handleSavePartPayment}>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <CreditCard className="h-5 w-5 text-emerald-400" />
+                  Record Part Payment
+                </DialogTitle>
+              </DialogHeader>
+
+              <div className="space-y-4 py-3 text-xs">
+                <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+                  <div>
+                    <p className="font-semibold text-sm">{stripPayForTag(partPayTarget.narration)}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Liability Account: <span className="font-medium text-foreground">{partPayTargetMeta.primaryLiabilityAccountName}</span>
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 border-t">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Booked Total</p>
+                      <p className="font-mono font-bold text-sm">₹{partPayTargetMeta.bookedAmount.toLocaleString()}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Already Paid</p>
+                      <p className="font-mono font-bold text-sm text-emerald-400">
+                        ₹{partPayTargetMeta.paidAmount.toLocaleString()}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Remaining Balance</p>
+                      <p className="font-mono font-bold text-sm text-amber-400">
+                        ₹{partPayTargetMeta.remainingBalance.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Payment Date *</Label>
+                    <Input
+                      type="date"
+                      value={partPayDate}
+                      onChange={(e) => setPartPayDate(e.target.value)}
+                      required
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Payment Mode *</Label>
+                    <Select
+                      value={partPayMode}
+                      onValueChange={(val) => setPartPayMode(val as "cash" | "bank" | "upi")}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="cash">Cash in Hand</SelectItem>
+                        <SelectItem value="bank">Bank Transfer</SelectItem>
+                        <SelectItem value="upi">UPI</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">Amount to Pay (₹) *</Label>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { label: "25%", val: Math.round(partPayTargetMeta.remainingBalance * 0.25 * 100) / 100 },
+                        { label: "50%", val: Math.round(partPayTargetMeta.remainingBalance * 0.5 * 100) / 100 },
+                        { label: "Full", val: partPayTargetMeta.remainingBalance },
+                      ].map((q) => (
+                        <Button
+                          key={q.label}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPartPayAmount(String(q.val))}
+                          className="h-6 px-2 text-[10px] cursor-pointer"
+                        >
+                          {q.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                  <Input
+                    type="number"
+                    min="0.01"
+                    max={partPayTargetMeta.remainingBalance}
+                    step="0.01"
+                    value={partPayAmount}
+                    onChange={(e) => setPartPayAmount(e.target.value)}
+                    required
+                    className="h-9 text-sm font-mono font-bold text-emerald-400"
+                    placeholder="e.g. 20000"
+                  />
+                  {partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01 && (
+                    <p className="text-[11px] text-rose-400">
+                      Amount cannot exceed remaining balance of ₹{partPayTargetMeta.remainingBalance.toLocaleString()}.
+                    </p>
+                  )}
+                </div>
+
+                {(partPayMode === "bank" || partPayMode === "upi") && (
+                  <div className="space-y-2 rounded-lg border border-sky-500/20 bg-sky-500/5 p-2.5">
+                    {bankAccounts.length > 0 && (
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Bank Account (Optional Reference)</Label>
+                        <Select value={partPayBankId} onValueChange={setPartPayBankId}>
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue placeholder="Select Bank Account" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {bankAccounts.map((b) => (
+                              <SelectItem key={b.id} value={b.id}>
+                                {b.bank_name} ({b.account_no})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-muted-foreground leading-snug">
+                      Note: General Journal posts to the <strong>Bank Account</strong> ledger (<code className="font-mono">acc_bank</code>). To automatically deduct an individual bank card balance, record bank outflows in Payment Voucher / Salary Journal or link them in Bank Reconciliation.
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Ref / UTR / Cheque #</Label>
+                    <Input
+                      placeholder="Optional"
+                      value={partPayRef}
+                      onChange={(e) => setPartPayRef(e.target.value)}
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Note / Description</Label>
+                    <Input
+                      placeholder="e.g. 1st installment"
+                      value={partPayNote}
+                      onChange={(e) => setPartPayNote(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Balance After Payment Preview */}
+                <div className="p-3 rounded-lg border bg-background flex items-center justify-between">
+                  <span className="text-muted-foreground">Balance After Payment:</span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono font-bold text-sm ${
+                        partPayBalanceAfter <= 0.005 ? "text-emerald-400" : "text-amber-400"
+                      }`}
+                    >
+                      ₹{partPayBalanceAfter.toLocaleString()}
+                    </span>
+                    {partPayNumericAmount > 0 &&
+                      partPayNumericAmount <= partPayTargetMeta.remainingBalance + 0.01 &&
+                      partPayBalanceAfter <= 0.005 && (
+                        <Badge variant="outline" className="border-emerald-500 text-emerald-400 bg-emerald-500/10 text-[10px]">
+                          FULLY PAID
+                        </Badge>
+                      )}
+                  </div>
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPartPayTarget(null)}
+                  className="h-8 text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    partPaySaving ||
+                    partPayNumericAmount <= 0 ||
+                    partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01
+                  }
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white h-8 text-xs cursor-pointer"
+                >
+                  {partPaySaving ? "Posting..." : "Confirm Part Payment"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

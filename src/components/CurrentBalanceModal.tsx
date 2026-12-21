@@ -32,6 +32,8 @@ import {
   CheckCircle2,
   AlertCircle,
   History,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { getErpSettings, saveErpSetting } from "@/lib/db/inventory";
 import { useStore } from "@/store";
@@ -55,11 +57,13 @@ interface BalanceLogEntry {
   id: string;
   timestamp: string;
   scope: "CASH" | "BANK";
+  targetId?: string;
   targetName: string;
   action: "SET" | "ADD";
   amount: number;
   previousBalance: number;
   newBalance: number;
+  note?: string;
 }
 
 interface CurrentBalanceModalProps {
@@ -97,14 +101,27 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
   // Action Mode: "SET_CURRENT" | "ADD_FUNDS"
   const [mode, setMode] = useState<"SET_CURRENT" | "ADD_FUNDS">("SET_CURRENT");
   const [amountInput, setAmountInput] = useState<string>("");
+  const [entryDateInput, setEntryDateInput] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  const [noteInput, setNoteInput] = useState<string>("");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [balanceLogs, setBalanceLogs] = useState<BalanceLogEntry[]>([]);
   const [showLogs, setShowLogs] = useState<boolean>(false);
+
+  // Editable log state
+  const [editingLogId, setEditingLogId] = useState<string | null>(null);
+  const [editLogDate, setEditLogDate] = useState<string>("");
+  const [editLogAction, setEditLogAction] = useState<"SET" | "ADD">("ADD");
+  const [editLogAmount, setEditLogAmount] = useState<string>("");
+  const [editLogNote, setEditLogNote] = useState<string>("");
+  const [logActionSaving, setLogActionSaving] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
       setTargetEntityId(selectedEntityId || "");
       setAmountInput("");
+      setEntryDateInput(new Date().toISOString().split("T")[0]);
+      setNoteInput("");
+      setEditingLogId(null);
       setFeedback(null);
     }
   }, [isOpen, selectedEntityId]);
@@ -191,6 +208,10 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
 
     try {
       let logEntry: BalanceLogEntry | null = null;
+      const logTimestamp = entryDateInput
+        ? `${entryDateInput}T${new Date().toISOString().slice(11)}`
+        : new Date().toISOString();
+      const cleanNote = noteInput.trim() || undefined;
       if (balanceScope === "CASH") {
         const compId = targetEntityId || null;
         const prevBal = cashStats.currentBalance;
@@ -202,13 +223,15 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           });
           logEntry = {
             id: `blog_${Date.now()}`,
-            timestamp: new Date().toISOString(),
+            timestamp: logTimestamp,
             scope: "CASH",
+            targetId: compId || undefined,
             targetName: activeCompanyName,
             action: "SET",
             amount: val,
             previousBalance: prevBal,
             newBalance: val,
+            note: cleanNote,
           };
         } else {
           if (val <= 0) {
@@ -223,13 +246,15 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           });
           logEntry = {
             id: `blog_${Date.now()}`,
-            timestamp: new Date().toISOString(),
+            timestamp: logTimestamp,
             scope: "CASH",
+            targetId: compId || undefined,
             targetName: activeCompanyName,
             action: "ADD",
             amount: val,
             previousBalance: prevBal,
             newBalance: Math.round((prevBal + val) * 100) / 100,
+            note: cleanNote,
           };
         }
         const refreshed = await getCompanyLiveCashBalance(compId);
@@ -253,13 +278,15 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           });
           logEntry = {
             id: `blog_${Date.now()}`,
-            timestamp: new Date().toISOString(),
+            timestamp: logTimestamp,
             scope: "BANK",
+            targetId: targetBankId,
             targetName: `${activeBank.bank_name} (${activeBank.account_no})`,
             action: "SET",
             amount: val,
             previousBalance: prevBal,
             newBalance: updated,
+            note: cleanNote,
           };
         } else {
           if (val <= 0) {
@@ -274,13 +301,15 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           });
           logEntry = {
             id: `blog_${Date.now()}`,
-            timestamp: new Date().toISOString(),
+            timestamp: logTimestamp,
             scope: "BANK",
+            targetId: targetBankId,
             targetName: `${activeBank.bank_name} (${activeBank.account_no})`,
             action: "ADD",
             amount: val,
             previousBalance: prevBal,
             newBalance: updated,
+            note: cleanNote,
           };
         }
         setBankBreakdown(await getBankAccountBalanceBreakdown(targetBankId));
@@ -298,6 +327,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
 
       triggerRefresh();
       setAmountInput("");
+      setNoteInput("");
       setTimeout(() => {
         onClose();
       }, 900);
@@ -305,6 +335,134 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       setFeedback({ type: "error", text: err.message || "Failed to update balance." });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const refreshActiveBalances = async (scope: "CASH" | "BANK", targetId?: string) => {
+    if (scope === "CASH") {
+      const compId = targetId || targetEntityId || null;
+      const refreshed = await getCompanyLiveCashBalance(compId);
+      setCashStats({
+        currentBalance: refreshed.currentBalance,
+        totalCashIn: refreshed.totalCashIn,
+        totalCashOut: refreshed.totalCashOut,
+      });
+    } else if (targetId || targetBankId) {
+      setBankBreakdown(await getBankAccountBalanceBreakdown(targetId || targetBankId));
+    }
+    triggerRefresh();
+  };
+
+  const handleStartEditLog = (log: BalanceLogEntry) => {
+    setEditingLogId(log.id);
+    setEditLogDate(log.timestamp ? log.timestamp.slice(0, 10) : new Date().toISOString().split("T")[0]);
+    setEditLogAction(log.action);
+    setEditLogAmount(String(log.amount));
+    setEditLogNote(log.note || "");
+  };
+
+  const handleSaveEditLog = async (orig: BalanceLogEntry) => {
+    const newAmt = parseFloat(editLogAmount);
+    if (isNaN(newAmt)) {
+      setFeedback({ type: "error", text: "Please enter a valid numeric amount for the log entry." });
+      return;
+    }
+    setLogActionSaving(true);
+    setFeedback(null);
+    try {
+      const resolvedTargetId =
+        orig.targetId ||
+        (orig.scope === "CASH"
+          ? entities.find((e) => e.name === orig.targetName)?.id || targetEntityId || undefined
+          : bankAccounts.find((b) => `${b.bank_name} (${b.account_no})` === orig.targetName)?.id || targetBankId || undefined);
+
+      let updatedNewBal = orig.newBalance;
+      if (orig.action === "ADD" && editLogAction === "ADD") {
+        const delta = Math.round((newAmt - orig.amount) * 100) / 100;
+        if (delta !== 0) {
+          if (orig.scope === "CASH") {
+            await addFundsToCompanyBalance(delta, resolvedTargetId || null);
+          } else if (resolvedTargetId) {
+            await addFundsToBankAccountBalance(resolvedTargetId, delta);
+          }
+          updatedNewBal = Math.round((orig.newBalance + delta) * 100) / 100;
+        }
+      } else if (editLogAction === "SET") {
+        if (orig.scope === "CASH") {
+          const liveCash = await getCompanyLiveCashBalance(resolvedTargetId || null);
+          await setCompanyDesiredCurrentBalance(newAmt, liveCash.transactions, resolvedTargetId || null, liveCash.vouchers, liveCash.salaryRecords);
+          updatedNewBal = newAmt;
+        } else if (resolvedTargetId) {
+          updatedNewBal = await setBankAccountDesiredCurrentBalance(resolvedTargetId, newAmt);
+        }
+      } else if (orig.action === "SET" && editLogAction === "ADD") {
+        if (orig.scope === "CASH") {
+          await addFundsToCompanyBalance(newAmt, resolvedTargetId || null);
+        } else if (resolvedTargetId) {
+          await addFundsToBankAccountBalance(resolvedTargetId, newAmt);
+        }
+        updatedNewBal = Math.round((orig.previousBalance + newAmt) * 100) / 100;
+      }
+
+      const nextLogs = balanceLogs.map((l) =>
+        l.id === orig.id
+          ? {
+              ...l,
+              targetId: resolvedTargetId,
+              timestamp: `${editLogDate || orig.timestamp.slice(0, 10)}T${orig.timestamp.slice(11) || "12:00:00.000Z"}`,
+              action: editLogAction,
+              amount: newAmt,
+              newBalance: updatedNewBal,
+              note: editLogNote.trim() || undefined,
+            }
+          : l
+      );
+      setBalanceLogs(nextLogs);
+      await saveErpSetting("balance_adjustment_logs", JSON.stringify(nextLogs));
+      setEditingLogId(null);
+      await refreshActiveBalances(orig.scope, resolvedTargetId);
+      setFeedback({ type: "success", text: "Balance log updated and live balance adjusted!" });
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "Failed to update balance log." });
+    } finally {
+      setLogActionSaving(false);
+    }
+  };
+
+  const handleDeleteLog = async (log: BalanceLogEntry) => {
+    if (!window.confirm(`Delete this ${log.scope} ${log.action} log (₹${Number(log.amount).toLocaleString("en-IN")})?`)) return;
+    setLogActionSaving(true);
+    setFeedback(null);
+    try {
+      const resolvedTargetId =
+        log.targetId ||
+        (log.scope === "CASH"
+          ? entities.find((e) => e.name === log.targetName)?.id || targetEntityId || undefined
+          : bankAccounts.find((b) => `${b.bank_name} (${b.account_no})` === log.targetName)?.id || targetBankId || undefined);
+
+      // Reverse ADD adjustment on live balance cleanly
+      if (log.action === "ADD" && log.amount !== 0) {
+        if (log.scope === "CASH") {
+          await addFundsToCompanyBalance(-log.amount, resolvedTargetId || null);
+        } else if (resolvedTargetId) {
+          await addFundsToBankAccountBalance(resolvedTargetId, -log.amount);
+        }
+      }
+
+      const nextLogs = balanceLogs.filter((l) => l.id !== log.id);
+      setBalanceLogs(nextLogs);
+      await saveErpSetting("balance_adjustment_logs", JSON.stringify(nextLogs));
+      await refreshActiveBalances(log.scope, resolvedTargetId);
+      setFeedback({
+        type: "success",
+        text: log.action === "ADD"
+          ? `Log deleted and ₹${Number(log.amount).toLocaleString("en-IN")} reversed from ${log.scope} balance.`
+          : "Balance log entry deleted.",
+      });
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "Failed to delete balance log." });
+    } finally {
+      setLogActionSaving(false);
     }
   };
 
@@ -570,6 +728,28 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               </p>
             </div>
 
+            {/* 5. Date & Note Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs text-zinc-300">Date</Label>
+                <Input
+                  type="date"
+                  value={entryDateInput}
+                  onChange={(e) => setEntryDateInput(e.target.value)}
+                  className="h-9 bg-zinc-950/60 border-zinc-800 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-zinc-300">Note / Description (Optional)</Label>
+                <Input
+                  value={noteInput}
+                  onChange={(e) => setNoteInput(e.target.value)}
+                  placeholder="e.g. Opening cash adjustment, owner infusion"
+                  className="h-9 bg-zinc-950/60 border-zinc-800 text-xs"
+                />
+              </div>
+            </div>
+
             {feedback && (
               <div
                 className={`p-3 rounded-xl text-xs flex items-center gap-2 ${feedback.type === "success"
@@ -638,42 +818,134 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     No balance updates logged yet.
                   </p>
                 ) : (
-                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-                    {balanceLogs.map((log) => (
-                      <div
-                        key={log.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-[11px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-medium text-zinc-200">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                log.scope === "CASH"
-                                  ? "bg-emerald-500/15 text-emerald-400"
-                                  : "bg-blue-500/15 text-blue-400"
-                              }`}
-                            >
-                              {log.scope}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[9px] font-mono">
-                              {log.action === "SET" ? "SET BAL" : "+ ADD"}
-                            </span>
-                            <span className="truncate">{log.targetName}</span>
+                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                    {balanceLogs.map((log) => {
+                      const isEditing = editingLogId === log.id;
+                      if (isEditing) {
+                        return (
+                          <div
+                            key={log.id}
+                            className="rounded-lg border border-primary/40 bg-zinc-950/90 p-2.5 space-y-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-zinc-200">
+                                Edit {log.scope} Log — {log.targetName}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingLogId(null)}
+                                className="text-zinc-400 hover:text-zinc-200"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <Input
+                                type="date"
+                                value={editLogDate}
+                                onChange={(e) => setEditLogDate(e.target.value)}
+                                className="h-7 text-[11px] bg-zinc-900 border-zinc-700"
+                              />
+                              <Select value={editLogAction} onValueChange={(v: "SET" | "ADD") => setEditLogAction(v)}>
+                                <SelectTrigger className="h-7 text-[11px] bg-zinc-900 border-zinc-700">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="bg-zinc-900 border-zinc-800 text-xs">
+                                  <SelectItem value="ADD">ADD (+)</SelectItem>
+                                  <SelectItem value="SET">SET BAL</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <Input
+                                type="number"
+                                step="any"
+                                value={editLogAmount}
+                                onChange={(e) => setEditLogAmount(e.target.value)}
+                                className="h-7 text-[11px] font-mono bg-zinc-900 border-zinc-700"
+                              />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Input
+                                value={editLogNote}
+                                onChange={(e) => setEditLogNote(e.target.value)}
+                                placeholder="Note / reason..."
+                                className="h-7 text-[11px] bg-zinc-900 border-zinc-700 flex-1"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={logActionSaving}
+                                onClick={() => handleSaveEditLog(log)}
+                                className="h-7 px-3 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                              >
+                                {logActionSaving ? "Saving..." : "Save"}
+                              </Button>
+                            </div>
                           </div>
-                          <div className="text-[10px] text-zinc-500 mt-0.5">
-                            {new Date(log.timestamp).toLocaleString()}
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={log.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  log.scope === "CASH"
+                                    ? "bg-emerald-500/15 text-emerald-400"
+                                    : "bg-blue-500/15 text-blue-400"
+                                }`}
+                              >
+                                {log.scope}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[9px] font-mono">
+                                {log.action === "SET" ? "SET BAL" : "+ ADD"}
+                              </span>
+                              <span className="truncate">{log.targetName}</span>
+                            </div>
+                            <div className="text-[10px] text-zinc-500 mt-0.5 truncate">
+                              {new Date(log.timestamp).toLocaleString()}
+                              {log.note ? ` • ${log.note}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="text-right font-mono">
+                              <div className="font-bold text-emerald-400">
+                                {log.action === "ADD" ? "+" : ""}₹{Number(log.amount).toLocaleString("en-IN")}
+                              </div>
+                              <div className="text-[10px] text-zinc-500">
+                                ₹{Number(log.previousBalance).toLocaleString("en-IN")} → ₹{Number(log.newBalance).toLocaleString("en-IN")}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-0.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => handleStartEditLog(log)}
+                                className="h-6 w-6 text-zinc-400 hover:text-primary"
+                                title="Edit log entry"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                disabled={logActionSaving}
+                                onClick={() => handleDeleteLog(log)}
+                                className="h-6 w-6 text-zinc-400 hover:text-rose-400"
+                                title="Delete log entry"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right shrink-0 font-mono">
-                          <div className="font-bold text-emerald-400">
-                            {log.action === "ADD" ? "+" : ""}₹{Number(log.amount).toLocaleString("en-IN")}
-                          </div>
-                          <div className="text-[10px] text-zinc-500">
-                            ₹{Number(log.previousBalance).toLocaleString("en-IN")} → ₹{Number(log.newBalance).toLocaleString("en-IN")}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

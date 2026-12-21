@@ -28,8 +28,8 @@ import {
   CustomFieldDef, 
   Transaction 
 } from "@/lib/db/queries";
-import { getBankAccounts } from "@/lib/db/accounting";
-import type { BankAccount } from "@/lib/db/erp";
+import { getBankAccounts, getBusinessEntities } from "@/lib/db/accounting";
+import type { BankAccount, BusinessEntity } from "@/lib/db/erp";
 import { useStore } from "@/store";
 import { CreditCard, Calendar, AlertCircle, Wallet, Landmark } from "lucide-react";
 import { IosSpinner } from "@/components/ui/IosSpinner";
@@ -64,6 +64,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
+  const [businessEntities, setBusinessEntities] = useState<BusinessEntity[]>([]);
+  const [txnCompanyId, setTxnCompanyId] = useState<string>("");
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [customFields, setCustomFields] = useState<CustomFieldDef[]>([]);
   const [loading, setLoading] = useState(false);
@@ -77,28 +79,33 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     getCategories(entryType)
       .then((cats) => {
         setCategories(cats);
-        setCategoryId((prev) => (prev && cats.some((c) => c.id === prev) ? prev : ""));
+        // Only clear categoryId if user switched entryType and the current category does not exist in the new list
+        if (!initialTransaction) {
+          setCategoryId((prev) => (prev && cats.some((c) => c.id === prev) ? prev : ""));
+        }
       })
       .catch(console.error);
     getEntities().then(setEntities).catch(console.error);
+    getBusinessEntities().then(setBusinessEntities).catch(console.error);
     getCustomFields().then(setCustomFields).catch(console.error);
     getBankAccounts().then(setBankAccounts).catch(console.error);
-  }, [entryType, refreshTrigger]);
+  }, [entryType, refreshTrigger, initialTransaction]);
 
   // Load active company's live current balance
   useEffect(() => {
     if (!isOpen) return;
-    getCompanyLiveCashBalance(selectedEntityId)
+    getCompanyLiveCashBalance(txnCompanyId || selectedEntityId)
       .then((bal) => {
         setCurrentCompanyBalance(bal.currentBalance);
       })
       .catch(console.error);
-  }, [isOpen, selectedEntityId, refreshTrigger]);
+  }, [isOpen, txnCompanyId, selectedEntityId, refreshTrigger]);
 
   // Reset form when modal opens
   useEffect(() => {
     if (isOpen) {
       setEntryType(initialTransaction?.type || type);
+      setTxnCompanyId(initialTransaction?.business_entity_id || selectedEntityId || "");
       const payment = initialTransaction?.custom_data || {};
       const initialAmount = initialTransaction ? String(initialTransaction.amount) : "";
       setAmount(initialAmount);
@@ -117,7 +124,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setPaymentReference(payment.payment_reference || initialTransaction?.reference || "");
       setValidationError("");
       if (initialTransaction) {
-        const isCred = (initialTransaction.balance_due || 0) > 0 || initialTransaction.total_amount != null;
+        const hasPartialAmounts =
+          initialTransaction.total_amount != null &&
+          initialTransaction.paid_amount != null &&
+          Number(initialTransaction.paid_amount) < Number(initialTransaction.total_amount);
+        const isCred =
+          (initialTransaction.balance_due || 0) > 0 ||
+          (initialTransaction.credit_status != null && initialTransaction.credit_status !== "PAID") ||
+          hasPartialAmounts;
         setIsCredit(isCred);
         setTotalBillAmount(String(initialTransaction.total_amount ?? initialTransaction.amount));
         setPaidNowAmount(String(initialTransaction.paid_amount ?? initialTransaction.amount));
@@ -131,7 +145,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         setPaymentMode("cash_only");
       }
     }
-  }, [isOpen, type, refreshTrigger, initialTransaction]);
+  }, [isOpen, type, refreshTrigger, initialTransaction, selectedEntityId]);
 
   useEffect(() => {
     const targetStr = isCredit ? paidNowAmount : amount;
@@ -225,7 +239,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           date: date + "T12:00:00Z",
           category_id: categoryId,
           entity_id: entityId === "none" ? null : entityId,
-          business_entity_id: selectedEntityId || initialTransaction?.business_entity_id || null,
+          business_entity_id: txnCompanyId || selectedEntityId || initialTransaction?.business_entity_id || null,
           product_id: null,
           quantity: null,
           description: null,
@@ -258,7 +272,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           date: date + "T12:00:00Z",
           category_id: categoryId,
           entity_id: entityId === "none" ? null : entityId,
-          business_entity_id: selectedEntityId || initialTransaction?.business_entity_id || null,
+          business_entity_id: txnCompanyId || selectedEntityId || initialTransaction?.business_entity_id || null,
           product_id: null,
           quantity: null,
           description: null,
@@ -365,8 +379,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             min="0"
             step="0.01"
             value={cashAmount}
-            readOnly={paymentMode === "cash_only"}
-            onChange={(e) => setCashAmount(e.currentTarget.value)}
+            onChange={(e) => {
+              const val = e.currentTarget.value;
+              setCashAmount(val);
+              if (paymentMode === "cash_only") {
+                if (isCredit) setPaidNowAmount(val);
+                else setAmount(val);
+              }
+            }}
           />
         </div>
       )}
@@ -379,8 +399,14 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             min="0"
             step="0.01"
             value={bankAmount}
-            readOnly={paymentMode === "bank_transfer_only"}
-            onChange={(e) => setBankAmount(e.currentTarget.value)}
+            onChange={(e) => {
+              const val = e.currentTarget.value;
+              setBankAmount(val);
+              if (paymentMode === "bank_transfer_only") {
+                if (isCredit) setPaidNowAmount(val);
+                else setAmount(val);
+              }
+            }}
           />
         </div>
       )}
@@ -453,29 +479,46 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         
         <form onSubmit={handleSubmit} className="flex flex-col gap-4 py-2">
           {initialTransaction && (
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-muted/60 border border-border">
-              <button
-                type="button"
-                onClick={() => setEntryType("IN")}
-                className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  entryType === "IN"
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Income (IN)
-              </button>
-              <button
-                type="button"
-                onClick={() => setEntryType("OUT")}
-                className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  entryType === "OUT"
-                    ? "bg-rose-600 text-white shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Expense (OUT)
-              </button>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-muted/60 border border-border">
+                <button
+                  type="button"
+                  onClick={() => setEntryType("IN")}
+                  className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    entryType === "IN"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Income (IN)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryType("OUT")}
+                  className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    entryType === "OUT"
+                      ? "bg-rose-600 text-white shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Expense (OUT)
+                </button>
+              </div>
+              {businessEntities.length > 0 && (
+                <div className="space-y-1">
+                  <Label className="text-xs text-muted-foreground">Company / Business Entity</Label>
+                  <Select value={txnCompanyId} onValueChange={setTxnCompanyId}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="Select company" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {businessEntities.filter((b) => b.is_active !== false).map((b) => (
+                        <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
           )}
           
