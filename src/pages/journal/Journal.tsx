@@ -31,6 +31,8 @@ import {
 } from "@/lib/db/accounting";
 
 const PAYFOR_TAG_RE = /\[PAYFOR:([^\]]+)\]/;
+const CASH_LINK_TAG_RE = /\[CASH:[0-9.]+\]/g;
+const BANK_LINK_TAG_RE = /\[BANK:[0-9.]+:[^\]]+\]/g;
 const PAYMODE_TAG_RE = /^Part Payment \[([^\]]+)\]\s*/;
 
 function extractPayForParentId(narration?: string | null): string | null {
@@ -41,7 +43,27 @@ function extractPayForParentId(narration?: string | null): string | null {
 
 function stripPayForTag(narration?: string | null): string {
   if (!narration) return "";
-  return narration.replace(PAYFOR_TAG_RE, "").trim();
+  return narration
+    .replace(PAYFOR_TAG_RE, "")
+    .replace(CASH_LINK_TAG_RE, "")
+    .replace(BANK_LINK_TAG_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getJournalSourceBadge(j: JournalEntry, isChildPay: boolean): { label: string; className: string } {
+  if (isChildPay) {
+    return { label: "PART PAY", className: "border-sky-500/40 text-sky-400 bg-sky-500/10" };
+  }
+  const ref = (j.reference || "").toLowerCase();
+  const narr = (j.narration || "").toLowerCase();
+  if (ref.startsWith("vch_") || /sales voucher|purchase voucher|receipt voucher|payment voucher|expense voucher/.test(narr)) {
+    return { label: "VOUCHER", className: "border-emerald-500/40 text-emerald-400 bg-emerald-500/10" };
+  }
+  if (ref.startsWith("sal_") || /salary|remuneration/.test(narr) && (j.lines || []).some((l) => l.account_id === "acc_salary_expense" || l.account_id === "acc_salary_payable" || l.account_id === "acc_partner_remun" || l.account_id === "acc_partner_payable")) {
+    return { label: "SALARY", className: "border-purple-500/40 text-purple-400 bg-purple-500/10" };
+  }
+  return { label: "MANUAL", className: "border-zinc-500/40 text-zinc-400 bg-zinc-500/10" };
 }
 
 function parsePaymentModeFromChild(entry: JournalEntry): { mode: string; note: string } {
@@ -163,7 +185,9 @@ export function Journal() {
   const [partPayTarget, setPartPayTarget] = useState<JournalEntry | null>(null);
   const [partPayDate, setPartPayDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [partPayAmount, setPartPayAmount] = useState("");
-  const [partPayMode, setPartPayMode] = useState<"cash" | "bank" | "upi">("cash");
+  const [partPayCashAmt, setPartPayCashAmt] = useState("");
+  const [partPayBankAmt, setPartPayBankAmt] = useState("");
+  const [partPayMode, setPartPayMode] = useState<"cash" | "bank" | "upi" | "split">("cash");
   const [partPayBankId, setPartPayBankId] = useState<string>("");
   const [partPayRef, setPartPayRef] = useState("");
   const [partPayNote, setPartPayNote] = useState("");
@@ -509,6 +533,8 @@ export function Journal() {
     setPartPayTarget(j);
     setPartPayDate(new Date().toISOString().split("T")[0]);
     setPartPayAmount(String(meta.remainingBalance));
+    setPartPayCashAmt("0");
+    setPartPayBankAmt("0");
     setPartPayMode("cash");
     setPartPayBankId(bankAccounts[0]?.id || "");
     setPartPayRef("");
@@ -516,7 +542,14 @@ export function Journal() {
   };
 
   const partPayTargetMeta = partPayTarget ? payableMap.get(partPayTarget.id) || null : null;
-  const partPayNumericAmount = Math.round((parseFloat(partPayAmount) || 0) * 100) / 100;
+  const partPayCashNumeric =
+    partPayMode === "split" ? Math.round(Math.max(0, parseFloat(partPayCashAmt) || 0) * 100) / 100 : 0;
+  const partPayBankNumeric =
+    partPayMode === "split" ? Math.round(Math.max(0, parseFloat(partPayBankAmt) || 0) * 100) / 100 : 0;
+  const partPayNumericAmount =
+    partPayMode === "split"
+      ? Math.round((partPayCashNumeric + partPayBankNumeric) * 100) / 100
+      : Math.round((parseFloat(partPayAmount) || 0) * 100) / 100;
   const partPayBalanceAfter = partPayTargetMeta
     ? Math.max(0, Math.round((partPayTargetMeta.remainingBalance - partPayNumericAmount) * 100) / 100)
     : 0;
@@ -540,25 +573,66 @@ export function Journal() {
       return;
     }
 
-    const selectedBank = bankAccounts.find((b) => b.id === partPayBankId);
-    const modeLabel =
-      partPayMode === "cash"
-        ? "Cash in Hand"
-        : partPayMode === "upi"
-          ? selectedBank
-            ? `UPI - ${selectedBank.bank_name}`
-            : "UPI"
-          : selectedBank
-            ? `Bank Transfer - ${selectedBank.bank_name}`
-            : "Bank Transfer";
+    const cashPortion = partPayMode === "cash" ? partPayNumericAmount : partPayMode === "split" ? partPayCashNumeric : 0;
+    const bankPortion = partPayMode === "cash" ? 0 : partPayMode === "split" ? partPayBankNumeric : partPayNumericAmount;
 
-    const creditAccountId = partPayMode === "cash" ? "acc_cash" : "acc_bank";
+    if (bankPortion > 0 && bankAccounts.length > 0 && !partPayBankId) {
+      alert("Please select which bank / OD account is used for the bank transfer portion.");
+      return;
+    }
+
+    const selectedBank = bankAccounts.find((b) => b.id === partPayBankId);
+    const bankLabel = selectedBank
+      ? `${selectedBank.bank_name} • ${selectedBank.account_no}`
+      : "Bank";
+    const modeLabel =
+      partPayMode === "split"
+        ? `Split: Cash ₹${cashPortion.toLocaleString()} + ${bankLabel} ₹${bankPortion.toLocaleString()}`
+        : partPayMode === "cash"
+          ? "Cash in Hand"
+          : partPayMode === "upi"
+            ? `UPI - ${bankLabel}`
+            : `Bank Transfer - ${bankLabel}`;
+
     const cleanedNote = partPayNote.trim();
+    const linkTags = [
+      `[PAYFOR:${partPayTarget.id}]`,
+      cashPortion > 0 ? `[CASH:${cashPortion}]` : "",
+      bankPortion > 0 && selectedBank ? `[BANK:${bankPortion}:${selectedBank.id}]` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     const composedNarration = [
       `Part Payment [${modeLabel}]`,
       cleanedNote || `Against: ${stripPayForTag(partPayTarget.narration)}`,
-      `[PAYFOR:${partPayTarget.id}]`,
+      linkTags,
     ].join(" ");
+
+    const journalLines: { account_id: string; debit_amount: number; credit_amount: number; narration?: string }[] = [
+      {
+        account_id: partPayTargetMeta.primaryLiabilityAccountId,
+        debit_amount: partPayNumericAmount,
+        credit_amount: 0,
+        narration: `Settlement (${modeLabel})${cleanedNote ? ` - ${cleanedNote}` : ""}`,
+      },
+    ];
+    if (cashPortion > 0) {
+      journalLines.push({
+        account_id: "acc_cash",
+        debit_amount: 0,
+        credit_amount: cashPortion,
+        narration: `Paid via Cash in Hand${partPayRef.trim() ? ` (Ref: ${partPayRef.trim()})` : ""}`,
+      });
+    }
+    if (bankPortion > 0) {
+      journalLines.push({
+        account_id: "acc_bank",
+        debit_amount: 0,
+        credit_amount: bankPortion,
+        narration: `Paid via ${bankLabel}${partPayRef.trim() ? ` (Ref: ${partPayRef.trim()})` : ""}`,
+      });
+    }
 
     setPartPaySaving(true);
     try {
@@ -567,20 +641,7 @@ export function Journal() {
         entry_date: partPayDate + "T12:00:00Z",
         reference: partPayRef.trim() || partPayTarget.reference || null,
         narration: composedNarration,
-        lines: [
-          {
-            account_id: partPayTargetMeta.primaryLiabilityAccountId,
-            debit_amount: partPayNumericAmount,
-            credit_amount: 0,
-            narration: `Settlement (${modeLabel})${cleanedNote ? ` - ${cleanedNote}` : ""}`,
-          },
-          {
-            account_id: creditAccountId,
-            debit_amount: 0,
-            credit_amount: partPayNumericAmount,
-            narration: `Paid via ${modeLabel}${partPayRef.trim() ? ` (Ref: ${partPayRef.trim()})` : ""}`,
-          },
-        ],
+        lines: journalLines,
       });
 
       const parentId = partPayTarget.id;
@@ -831,14 +892,17 @@ export function Journal() {
                         <TableCell className="text-xs font-mono text-muted-foreground">{j.reference || "—"}</TableCell>
                         <TableCell className="text-xs font-semibold max-w-[260px]">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            {isChildPay && (
-                              <Badge
-                                variant="outline"
-                                className="shrink-0 border-sky-500/40 text-sky-400 bg-sky-500/10 text-[9px] px-1.5 py-0"
-                              >
-                                PART PAY
-                              </Badge>
-                            )}
+                            {(() => {
+                              const src = getJournalSourceBadge(j, isChildPay);
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  className={`shrink-0 text-[9px] px-1.5 py-0 ${src.className}`}
+                                >
+                                  {src.label}
+                                </Badge>
+                              );
+                            })()}
                             <span className="truncate">{displayNarration}</span>
                           </div>
                         </TableCell>
@@ -1380,7 +1444,16 @@ export function Journal() {
                     <Label className="text-xs">Payment Mode *</Label>
                     <Select
                       value={partPayMode}
-                      onValueChange={(val) => setPartPayMode(val as "cash" | "bank" | "upi")}
+                      onValueChange={(val) => {
+                        const m = val as "cash" | "bank" | "upi" | "split";
+                        setPartPayMode(m);
+                        if (m === "split") {
+                          const total = Math.min(partPayTargetMeta.remainingBalance, parseFloat(partPayAmount) || partPayTargetMeta.remainingBalance);
+                          const half = Math.round((total / 2) * 100) / 100;
+                          setPartPayCashAmt(String(half));
+                          setPartPayBankAmt(String(Math.round((total - half) * 100) / 100));
+                        }
+                      }}
                     >
                       <SelectTrigger className="h-8 text-xs">
                         <SelectValue />
@@ -1389,56 +1462,97 @@ export function Journal() {
                         <SelectItem value="cash">Cash in Hand</SelectItem>
                         <SelectItem value="bank">Bank Transfer</SelectItem>
                         <SelectItem value="upi">UPI</SelectItem>
+                        <SelectItem value="split">Split (Part Cash + Part Bank Transfer)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs">Amount to Pay (₹) *</Label>
-                    <div className="flex items-center gap-1">
-                      {[
-                        { label: "25%", val: Math.round(partPayTargetMeta.remainingBalance * 0.25 * 100) / 100 },
-                        { label: "50%", val: Math.round(partPayTargetMeta.remainingBalance * 0.5 * 100) / 100 },
-                        { label: "Full", val: partPayTargetMeta.remainingBalance },
-                      ].map((q) => (
-                        <Button
-                          key={q.label}
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setPartPayAmount(String(q.val))}
-                          className="h-6 px-2 text-[10px] cursor-pointer"
-                        >
-                          {q.label}
-                        </Button>
-                      ))}
+                {partPayMode === "split" ? (
+                  <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border border-amber-500/25 bg-amber-500/5">
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold text-emerald-400">Cash Portion (₹)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={partPayCashAmt}
+                        onChange={(e) => setPartPayCashAmt(e.target.value)}
+                        className="h-9 text-sm font-mono font-bold text-emerald-400"
+                        placeholder="0"
+                      />
                     </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold text-blue-400">Bank Transfer Portion (₹)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={partPayBankAmt}
+                        onChange={(e) => setPartPayBankAmt(e.target.value)}
+                        className="h-9 text-sm font-mono font-bold text-blue-400"
+                        placeholder="0"
+                      />
+                    </div>
+                    <div className="col-span-2 flex items-center justify-between text-[11px] pt-1 border-t border-border/50">
+                      <span className="text-muted-foreground">Total This Payment:</span>
+                      <span className="font-mono font-bold text-foreground">
+                        ₹{partPayNumericAmount.toLocaleString()}
+                      </span>
+                    </div>
+                    {partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01 && (
+                      <p className="col-span-2 text-[11px] text-rose-400">
+                        Combined Cash + Bank (₹{partPayNumericAmount.toLocaleString()}) exceeds remaining balance of ₹{partPayTargetMeta.remainingBalance.toLocaleString()}.
+                      </p>
+                    )}
                   </div>
-                  <Input
-                    type="number"
-                    min="0.01"
-                    max={partPayTargetMeta.remainingBalance}
-                    step="0.01"
-                    value={partPayAmount}
-                    onChange={(e) => setPartPayAmount(e.target.value)}
-                    required
-                    className="h-9 text-sm font-mono font-bold text-emerald-400"
-                    placeholder="e.g. 20000"
-                  />
-                  {partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01 && (
-                    <p className="text-[11px] text-rose-400">
-                      Amount cannot exceed remaining balance of ₹{partPayTargetMeta.remainingBalance.toLocaleString()}.
-                    </p>
-                  )}
-                </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs">Amount to Pay (₹) *</Label>
+                      <div className="flex items-center gap-1">
+                        {[
+                          { label: "25%", val: Math.round(partPayTargetMeta.remainingBalance * 0.25 * 100) / 100 },
+                          { label: "50%", val: Math.round(partPayTargetMeta.remainingBalance * 0.5 * 100) / 100 },
+                          { label: "Full", val: partPayTargetMeta.remainingBalance },
+                        ].map((q) => (
+                          <Button
+                            key={q.label}
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setPartPayAmount(String(q.val))}
+                            className="h-6 px-2 text-[10px] cursor-pointer"
+                          >
+                            {q.label}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <Input
+                      type="number"
+                      min="0.01"
+                      max={partPayTargetMeta.remainingBalance}
+                      step="0.01"
+                      value={partPayAmount}
+                      onChange={(e) => setPartPayAmount(e.target.value)}
+                      required
+                      className="h-9 text-sm font-mono font-bold text-emerald-400"
+                      placeholder="e.g. 20000"
+                    />
+                    {partPayNumericAmount > partPayTargetMeta.remainingBalance + 0.01 && (
+                      <p className="text-[11px] text-rose-400">
+                        Amount cannot exceed remaining balance of ₹{partPayTargetMeta.remainingBalance.toLocaleString()}.
+                      </p>
+                    )}
+                  </div>
+                )}
 
-                {(partPayMode === "bank" || partPayMode === "upi") && (
+                {(partPayMode === "bank" || partPayMode === "upi" || (partPayMode === "split" && partPayBankNumeric > 0)) && (
                   <div className="space-y-2 rounded-lg border border-sky-500/20 bg-sky-500/5 p-2.5">
                     {bankAccounts.length > 0 && (
                       <div className="space-y-1">
-                        <Label className="text-[11px]">Bank Account (Optional Reference)</Label>
+                        <Label className="text-[11px]">Bank / OD Account *</Label>
                         <Select value={partPayBankId} onValueChange={setPartPayBankId}>
                           <SelectTrigger className="h-8 text-xs">
                             <SelectValue placeholder="Select Bank Account" />
@@ -1446,15 +1560,15 @@ export function Journal() {
                           <SelectContent>
                             {bankAccounts.map((b) => (
                               <SelectItem key={b.id} value={b.id}>
-                                {b.bank_name} ({b.account_no})
+                                {b.bank_name} • A/c: {b.account_no}{b.branch_name ? ` (${b.branch_name})` : ""} — ₹{Number(b.current_balance || 0).toLocaleString("en-IN")}
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       </div>
                     )}
-                    <p className="text-[10px] text-muted-foreground leading-snug">
-                      Note: General Journal posts to the <strong>Bank Account</strong> ledger (<code className="font-mono">acc_bank</code>). To automatically deduct an individual bank card balance, record bank outflows in Payment Voucher / Salary Journal or link them in Bank Reconciliation.
+                    <p className="text-[10px] text-emerald-300/90 leading-snug">
+                      Linked live: Cash portion automatically deducts <strong>Cash in Hand</strong>, and Bank portion automatically deducts the selected <strong>Bank / OD Account</strong> balance.
                     </p>
                   </div>
                 )}

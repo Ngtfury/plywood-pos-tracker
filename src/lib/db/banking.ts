@@ -456,6 +456,17 @@ async function refreshBankBalanceWithFallback(bankAccountId: string): Promise<vo
       bal -= Number(s.paid_amount) || 0;
     }
 
+    // Include General Journal Part Payments paid from this bank (tagged [BANK:<amt>:<bankId>])
+    const { data: jBankPays } = await supabase
+      .from('journal_entries')
+      .select('narration, status')
+      .eq('status', 'posted')
+      .like('narration', `%[BANK:%:${bankAccountId}]%`);
+    for (const j of jBankPays || []) {
+      const m = (j.narration || '').match(new RegExp(`\\[BANK:([0-9.]+):${bankAccountId}\\]`));
+      if (m) bal -= Number(m[1]) || 0;
+    }
+
     await supabase
       .from('bank_accounts')
       .update({ current_balance: Math.round(bal * 100) / 100 })
@@ -482,6 +493,7 @@ export async function importBankStatementBatch(params: {
   defaultEntityId?: string | null;
   rows: EnrichedParsedStatementRow[];
   importBatch?: string;
+  manualLinkOnly?: boolean;
 }): Promise<BatchImportResult> {
   const supabase = getSupabase();
   const activeRows = (params.rows || []).filter((r) => !r.skip);
@@ -665,7 +677,32 @@ export async function importBankStatementBatch(params: {
       ? `${row.notes.trim()}${row.particulars ? ` (${row.particulars})` : ''}`
       : `Bank Statement: ${row.particulars || ''}`;
 
-    if (matchedCloudStmt || matchedTxn) {
+    const manualOnly = params.manualLinkOnly !== false;
+
+    if (manualOnly) {
+      underReviewCount++;
+      const reason = matchedCloudStmt
+        ? `Possible duplicate in Cloud Bank Statement (${matchedCloudStmt.description || 'Bank Entry'} on ${formattedDate} for ₹${cashAmount.toLocaleString()})`
+        : matchedTxn
+          ? `Suggested match: Ledger Transaction #${matchedTxn.id.slice(-6)} on ${formattedDate} for ₹${cashAmount.toLocaleString()} (${matchedTxn.notes || matchedTxn.description || 'No description'})`
+          : 'Awaiting manual linking to a ledger transaction';
+
+      stmtRawRowsToInsert.push({
+        id: stmtId,
+        bank_account_id: params.bankAccountId,
+        txn_date: formattedDate,
+        description: row.particulars || 'Bank Entry',
+        debit_amount: row.withdrawals,
+        credit_amount: row.deposits,
+        balance: bal,
+        reference: ref,
+        import_batch: batchId,
+        potential_duplicate_id: matchedCloudStmt?.transaction_id || matchedTxn?.id || null,
+        duplicate_reason: reason,
+        review_status: 'under_review',
+        is_matched: false,
+      });
+    } else if (matchedCloudStmt || matchedTxn) {
       underReviewCount++;
       const reason = matchedCloudStmt
         ? `Already entered in Cloud Bank Statement (${matchedCloudStmt.description || 'Bank Entry'} on ${formattedDate} for ₹${cashAmount.toLocaleString()}${(matchedCloudStmt.reference || matchedCloudStmt.reference_no) ? `, Ref: ${matchedCloudStmt.reference || matchedCloudStmt.reference_no}` : ''})`
@@ -830,6 +867,7 @@ export async function importBankStatementRow(params: {
   deposits: number;
   balance?: number | null;
   importBatch?: string;
+  manualLinkOnly?: boolean;
 }): Promise<{
   statementId: string;
   status: 'auto_added' | 'under_review';
@@ -851,7 +889,7 @@ export async function importBankStatementRow(params: {
     reference: params.chequeNo,
   });
 
-  if (duplicate) {
+  if (params.manualLinkOnly !== false || duplicate) {
     const stmtId = await insertBankStatementTransaction({
       bank_account_id: params.bankAccountId,
       txn_date: formattedDate,
@@ -861,16 +899,16 @@ export async function importBankStatementRow(params: {
       balance: params.balance != null ? params.balance : undefined,
       reference: params.chequeNo,
       import_batch: params.importBatch,
-      potential_duplicate_id: duplicate.transactionId,
-      duplicate_reason: duplicate.reason,
+      potential_duplicate_id: duplicate?.transactionId || null,
+      duplicate_reason: duplicate?.reason || 'Awaiting manual linking to a ledger transaction',
       review_status: 'under_review',
     });
 
     return {
       statementId: stmtId,
       status: 'under_review',
-      duplicateId: duplicate.transactionId,
-      duplicateReason: duplicate.reason,
+      duplicateId: duplicate?.transactionId || null,
+      duplicateReason: duplicate?.reason || 'Awaiting manual linking to a ledger transaction',
     };
   }
 

@@ -19,8 +19,10 @@ import {
 import { 
   getCategories, 
   getEntities, 
+  getTransactions,
   addTransaction, 
   updateTransaction, 
+  recordCreditPayment,
   getCustomFields, 
   getCompanyLiveCashBalance,
   Category, 
@@ -69,6 +71,10 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [customFields, setCustomFields] = useState<CustomFieldDef[]>([]);
   const [loading, setLoading] = useState(false);
+
+  // Next-day partial credit linking when recording a cash/bank transaction
+  const [openBills, setOpenBills] = useState<Transaction[]>([]);
+  const [linkCreditBillId, setLinkCreditBillId] = useState<string>("NONE");
   
   const triggerRefresh = useStore(s => s.triggerRefresh);
   const refreshTrigger = useStore(s => s.refreshTrigger);
@@ -123,6 +129,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setBankAccountId(payment.bank_account_id || "");
       setPaymentReference(payment.payment_reference || initialTransaction?.reference || "");
       setValidationError("");
+      setLinkCreditBillId("NONE");
       if (initialTransaction) {
         const hasPartialAmounts =
           initialTransaction.total_amount != null &&
@@ -147,18 +154,46 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     }
   }, [isOpen, type, refreshTrigger, initialTransaction, selectedEntityId]);
 
+  // Load open credit bills for selected entity (for instant next-day settlement linking)
+  useEffect(() => {
+    if (!isOpen || initialTransaction || isCredit || !entityId || entityId === "none") {
+      setOpenBills([]);
+      setLinkCreditBillId("NONE");
+      return;
+    }
+    getTransactions()
+      .then((txns) => {
+        const matches = txns.filter((t) => {
+          if (t.entity_id !== entityId) return false;
+          if (t.type !== entryType) return false;
+          if (t.custom_data?.is_credit_settlement) return false;
+          const total = t.total_amount != null ? Number(t.total_amount) : Number(t.amount);
+          const paid = t.paid_amount != null ? Number(t.paid_amount) : Number(t.amount);
+          const bal = t.balance_due != null ? Number(t.balance_due) : Math.max(0, total - paid);
+          return bal > 0.005;
+        });
+        setOpenBills(matches);
+        setLinkCreditBillId((prev) =>
+          prev === "FIFO" || matches.some((m) => m.id === prev) ? prev : "NONE"
+        );
+      })
+      .catch(() => setOpenBills([]));
+  }, [isOpen, initialTransaction, isCredit, entityId, entryType, refreshTrigger]);
+
   useEffect(() => {
     const targetStr = isCredit ? paidNowAmount : amount;
     if (paymentMode === "cash_only") {
       setCashAmount(targetStr);
       setBankAmount("0");
-      setBankAccountId("");
-      setPaymentReference("");
+      if (!initialTransaction) {
+        setBankAccountId("");
+        setPaymentReference("");
+      }
     } else if (paymentMode === "bank_transfer_only") {
       setCashAmount("0");
       setBankAmount(targetStr);
     }
-  }, [amount, paidNowAmount, isCredit, paymentMode]);
+  }, [amount, paidNowAmount, isCredit, paymentMode, initialTransaction]);
 
   const calcTotal = isCredit ? (parseFloat(totalBillAmount) || 0) : (parseFloat(amount) || 0);
   const calcPaid = isCredit ? (parseFloat(paidNowAmount) || 0) : calcTotal;
@@ -191,7 +226,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError("");
-    if (!categoryId) {
+    if (!categoryId && !initialTransaction) {
       setValidationError("Select a category.");
       return;
     }
@@ -211,10 +246,6 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       }
       if (receivedBank > 0 && !bankAccountId) {
         setValidationError(`Select the ${entryType === "IN" ? "receiving" : "paying"} bank account for the bank transfer.`);
-        return;
-      }
-      if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) {
-        setValidationError("Expense exceeds the selected bank account's available balance.");
         return;
       }
     }
@@ -258,6 +289,27 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
         } else {
           await addTransaction(transaction);
         }
+      } else if (!initialTransaction && entityId !== "none" && linkCreditBillId !== "NONE") {
+        // Next-day cash/bank payment linked directly against an open credit bill!
+        const amt = parseFloat(amount) || 0;
+        await recordCreditPayment({
+          entity_id: entityId,
+          amount: amt,
+          payment_type: entryType,
+          transaction_id: linkCreditBillId === "FIFO" ? null : linkCreditBillId,
+          payment_date: date + "T12:00:00Z",
+          notes: notes || undefined,
+          category_id: categoryId || null,
+          business_entity_id: txnCompanyId || selectedEntityId || null,
+          custom_data: {
+            ...customData,
+            payment_method: paymentMode,
+            cash_amount: receivedCash,
+            bank_amount: receivedBank,
+            bank_account_id: receivedBank > 0 ? bankAccountId : null,
+            payment_reference: paymentReference || null,
+          },
+        });
       } else {
         const amt = parseFloat(amount) || 0;
         const transaction = {
@@ -270,7 +322,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           credit_status: 'PAID' as const,
           due_date: null,
           date: date + "T12:00:00Z",
-          category_id: categoryId,
+          category_id: categoryId || initialTransaction?.category_id || "",
           entity_id: entityId === "none" ? null : entityId,
           business_entity_id: txnCompanyId || selectedEntityId || initialTransaction?.business_entity_id || null,
           product_id: null,
@@ -301,27 +353,28 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
     }
   };
 
-  const isFormValid = () => {
-    if (!categoryId) return false;
+  const getValidationHint = (): string | null => {
+    if (!categoryId && !initialTransaction) return "Select a category to save.";
     if (isCredit) {
       const total = parseFloat(totalBillAmount) || 0;
       const paid = parseFloat(paidNowAmount) || 0;
-      if (total <= 0 || entityId === "none") return false;
-      if (paid < 0 || paid > total) return false;
+      if (total <= 0) return "Enter a valid total bill amount.";
+      if (entityId === "none") return "Select an entity for credit tracking.";
+      if (paid < 0 || paid > total) return "Paid upfront cannot exceed total bill.";
       if (paid > 0) {
-        if (Math.abs(receivedBreakdownTotal - paid) > 0.005) return false;
-        if (receivedBank > 0 && !bankAccountId) return false;
-        if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
+        if (Math.abs(receivedBreakdownTotal - paid) > 0.005) return `Cash + Bank must equal ₹${paid.toLocaleString("en-IN")}.`;
+        if (receivedBank > 0 && !bankAccountId) return "Select a bank account for the bank transfer.";
       }
-      return true;
+      return null;
     }
     const amt = parseFloat(amount) || 0;
-    if (amt <= 0) return false;
-    if (Math.abs(receivedBreakdownTotal - amt) > 0.005) return false;
-    if (receivedBank > 0 && !bankAccountId) return false;
-    if (entryType === "OUT" && receivedBank > Number(selectedBankAccount?.current_balance || 0)) return false;
-    return true;
+    if (amt <= 0) return "Enter an amount greater than 0.";
+    if (Math.abs(receivedBreakdownTotal - amt) > 0.005) return `Cash + Bank must equal ₹${amt.toLocaleString("en-IN")}.`;
+    if (receivedBank > 0 && !bankAccountId) return "Select a bank account for the bank transfer.";
+    return null;
   };
+
+  const isFormValid = () => getValidationHint() === null;
 
   const renderPaymentModeSection = (targetAmount: number, isUpfront = false) => (
     <div className={`rounded-lg border p-3.5 space-y-3 ${
@@ -421,7 +474,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               <SelectContent>
                 {bankAccounts.filter((bank) => bank.is_active).map((bank) => (
                   <SelectItem key={bank.id} value={bank.id}>
-                    {bank.bank_name} ({bank.account_no})
+                    {bank.bank_name} • A/c: {bank.account_no}{bank.branch_name ? ` (${bank.branch_name})` : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -560,7 +613,9 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 <span className="flex items-center gap-1.5 text-muted-foreground font-medium truncate">
                   <Landmark className="h-3.5 w-3.5 text-blue-400 shrink-0" />
                   <span className="truncate">
-                    {selectedBankAccount ? selectedBankAccount.bank_name : `Bank Balance (${bankAccounts.filter((b) => b.is_active).length})`}
+                    {selectedBankAccount
+                      ? `${selectedBankAccount.bank_name} (${selectedBankAccount.account_no})`
+                      : `Bank Balance (${bankAccounts.filter((b) => b.is_active).length})`}
                   </span>
                 </span>
                 <span className="font-mono font-bold text-blue-400 shrink-0">
@@ -580,7 +635,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
               ) : (
                 <div className="text-[10px] text-muted-foreground mt-1 truncate">
                   {bankAccounts.filter((b) => b.is_active).length > 0
-                    ? bankAccounts.filter((b) => b.is_active).map((b) => `${b.bank_name}: ₹${Number(b.current_balance || 0).toLocaleString("en-IN")}`).join(" • ")
+                    ? bankAccounts.filter((b) => b.is_active).map((b) => `${b.bank_name} (${b.account_no}${b.branch_name ? ` - ${b.branch_name}` : ""}): ₹${Number(b.current_balance || 0).toLocaleString("en-IN")}`).join(" • ")
                     : "No bank accounts added"}
                 </div>
               )}
@@ -640,8 +695,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="category">Category *</Label>
-                  <Select value={categoryId} onValueChange={setCategoryId} required>
+                  <Label htmlFor="category">Category {initialTransaction ? "(Optional)" : "*"}</Label>
+                  <Select value={categoryId} onValueChange={setCategoryId}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select category" />
                     </SelectTrigger>
@@ -726,8 +781,8 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="category">Category *</Label>
-                  <Select value={categoryId} onValueChange={setCategoryId} required>
+                  <Label htmlFor="category">Category {initialTransaction ? "(Optional)" : "*"}</Label>
+                  <Select value={categoryId} onValueChange={setCategoryId}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select category" />
                     </SelectTrigger>
@@ -805,6 +860,40 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
             </div>
           </div>
 
+          {/* Open Credit Bill Linker for Next-Day Cash / Bank Settlements */}
+          {!initialTransaction && !isCredit && openBills.length > 0 && (
+            <div className="p-3.5 rounded-lg border border-amber-500/40 bg-amber-500/10 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  Open Credit Balance Found ({openBills.length} bill{openBills.length === 1 ? "" : "s"})
+                </span>
+                <span className="font-mono font-bold text-amber-300">
+                  Total Due: ₹{openBills.reduce((s, b) => s + (Number(b.balance_due) || 0), 0).toLocaleString("en-IN")}
+                </span>
+              </div>
+              <Select value={linkCreditBillId} onValueChange={setLinkCreditBillId}>
+                <SelectTrigger className="h-8 text-xs bg-background border-amber-500/30">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="NONE">Standalone transaction (do not link to credit)</SelectItem>
+                  <SelectItem value="FIFO">Auto-settle oldest open bill(s) first (FIFO)</SelectItem>
+                  {openBills.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>
+                      Bill {new Date(b.date).toLocaleDateString()} — Due: ₹{Number(b.balance_due || 0).toLocaleString("en-IN")}{b.notes ? ` (${b.notes.slice(0, 28)})` : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {linkCreditBillId !== "NONE" && (
+                <p className="text-[11px] text-emerald-300">
+                  Saving will reduce the selected bill&apos;s Balance Due and record the installment in Credits automatically.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Custom Fields Section */}
           {customFields.filter(f => f.apply_to === "BOTH" || f.apply_to === entryType).length > 0 && (
             <div className="pt-3 border-t space-y-3">
@@ -827,8 +916,16 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
           )}
           
           <DialogFooter className="pt-4 border-t flex sm:justify-between items-center gap-2">
-            <div className="text-xs text-muted-foreground hidden sm:block">
-              {isCredit ? "Will update customer/supplier credit ledger" : "Standard cashflow entry"}
+            <div className="text-xs text-muted-foreground">
+              {getValidationHint() ? (
+                <span className="text-amber-400 font-medium">{getValidationHint()}</span>
+              ) : isCredit ? (
+                "Will update customer/supplier credit ledger"
+              ) : linkCreditBillId !== "NONE" ? (
+                <span className="text-emerald-400">Will settle linked open credit bill</span>
+              ) : (
+                "Standard cashflow entry"
+              )}
             </div>
             <div className="flex gap-2">
               <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

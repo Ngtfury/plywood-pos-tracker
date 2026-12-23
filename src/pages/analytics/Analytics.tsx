@@ -4,7 +4,8 @@ import { useStore } from "@/store";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Filter, X, Download, ArrowDownLeft, ArrowUpRight, HandCoins, Wallet, Search } from "lucide-react";
+import { Filter, X, Download, ArrowDownLeft, ArrowUpRight, HandCoins, Wallet, Search, FileSpreadsheet } from "lucide-react";
+import { exportSheetsToExcel } from "@/lib/excelExport";
 import { 
   Select, 
   SelectContent, 
@@ -205,6 +206,55 @@ export function Analytics() {
     document.body.removeChild(link);
   };
 
+  const exportToExcel = () => {
+    if (filteredTransactions.length === 0) {
+      alert("No data to export.");
+      return;
+    }
+    const headers = [
+      "Date",
+      "Type",
+      "Category",
+      "Entity",
+      "Cash Paid (Amount)",
+      "Total Bill",
+      "Balance Due",
+      "Credit Status",
+      "Notes",
+    ];
+    const rows = filteredTransactions.map((t) => [
+      new Date(t.date).toISOString().slice(0, 10),
+      t.type,
+      t.category_name || "",
+      t.entity_name || "",
+      Number(t.amount) || 0,
+      t.total_amount != null ? Number(t.total_amount) : Number(t.amount) || 0,
+      t.balance_due != null ? Number(t.balance_due) : 0,
+      t.credit_status || "PAID",
+      t.notes || "",
+    ]);
+    exportSheetsToExcel(`analytics_financials_${new Date().toISOString().split("T")[0]}.xlsx`, [
+      {
+        name: "Summary",
+        headers: ["Metric", "Value"],
+        rows: [
+          ["Filtered IN", totalIn],
+          ["Filtered OUT", totalOut],
+          ["Filtered Net Cash", totalIn - totalOut],
+          ["Open Credit Due", totalCreditDue],
+          ["Receivables Due (To Get)", filteredReceivableDue],
+          ["Payables Due (To Give)", filteredPayableDue],
+          ["Transactions Matched", filteredTransactions.length],
+        ],
+      },
+      {
+        name: "Transactions",
+        headers,
+        rows,
+      },
+    ]);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -212,10 +262,16 @@ export function Analytics() {
           <h2 className="text-3xl font-bold tracking-tight">Analytics & Search</h2>
           <p className="text-muted-foreground mt-1">Deep analysis across transactions, cash flows, and credit ledgers.</p>
         </div>
-        <Button variant="outline" onClick={exportToCsv} className="self-start sm:self-auto cursor-pointer">
-          <Download className="mr-2 h-4 w-4" />
-          Export CSV
-        </Button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <Button variant="outline" onClick={exportToExcel} className="cursor-pointer border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10">
+            <FileSpreadsheet className="mr-2 h-4 w-4" />
+            Export Excel (.xlsx)
+          </Button>
+          <Button variant="outline" onClick={exportToCsv} className="cursor-pointer">
+            <Download className="mr-2 h-4 w-4" />
+            Export CSV
+          </Button>
+        </div>
       </div>
 
       {/* Filter Control Header */}

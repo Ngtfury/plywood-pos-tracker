@@ -43,8 +43,10 @@ import {
 import {
   getCategories,
   getEntities,
+  getTransactions,
   Category,
   Entity,
+  Transaction,
 } from "@/lib/db/queries";
 import {
   getBankStatementTransactions,
@@ -60,6 +62,13 @@ import {
 import {
   parseBankStatementCsv,
 } from "@/lib/banking/bankCsvParser";
+import {
+  DEFAULT_NET_PROFIT_CONFIG,
+  type NetProfitFormulaConfig,
+  loadNetProfitFormulaConfig,
+  saveNetProfitFormulaConfig,
+  classifyBankStatementRow,
+} from "@/lib/financials";
 
 export function Banking() {
   const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
@@ -76,6 +85,8 @@ export function Banking() {
   const [entities, setEntities] = useState<BusinessEntity[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [contacts, setContacts] = useState<Entity[]>([]);
+  const [ledgerTxns, setLedgerTxns] = useState<Transaction[]>([]);
+  const [manualLinkTxnMap, setManualLinkTxnMap] = useState<Record<string, string>>({});
 
   // Bulk Statement Selection for Delete
   const [selectedStmtIds, setSelectedStmtIds] = useState<Set<string>>(new Set());
@@ -113,6 +124,7 @@ export function Banking() {
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ current: 0, total: 0 });
   const [syncBalanceToCsv, setSyncBalanceToCsv] = useState(false);
+  const [manualLinkFirst, setManualLinkFirst] = useState(true);
   const [sortOrder, setSortOrder] = useState<"si_asc" | "oldest" | "newest">("si_asc");
   const [monthFilter, setMonthFilter] = useState<string>("ALL");
   const [hideLinkedParty, setHideLinkedParty] = useState<boolean>(true);
@@ -154,6 +166,59 @@ export function Banking() {
   // Action busy state for duplicate review cards
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
+  // Net Profit Formula linking right inside Bank Reconciliation
+  const [npConfig, setNpConfig] = useState<NetProfitFormulaConfig>({ ...DEFAULT_NET_PROFIT_CONFIG });
+  const [togglingNpId, setTogglingNpId] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadNetProfitFormulaConfig().then(setNpConfig).catch(() => {});
+  }, [refreshTrigger]);
+
+  const isStmtInNetProfit = (stmt: BankStatementTransaction): { included: boolean; reason: string | null } => {
+    const cls = classifyBankStatementRow(stmt);
+    if (npConfig.includedBankStmtIds.includes(stmt.id)) {
+      return { included: true, reason: cls.matchedReason || "Linked manually" };
+    }
+    if (npConfig.excludedBankStmtIds.includes(stmt.id)) {
+      return { included: false, reason: null };
+    }
+    const auto =
+      (cls.kind === "BANK_CHARGE_OR_INT_DEBIT" && npConfig.includeBankCharges) ||
+      (cls.kind === "BANK_INTEREST_CREDIT" && npConfig.includeBankInterestIncome) ||
+      (cls.kind === "OTHER_DEBIT" && npConfig.includeAllBankDebits) ||
+      (cls.kind === "OTHER_CREDIT" && npConfig.includeAllBankCredits);
+    return { included: auto, reason: cls.matchedReason };
+  };
+
+  const handleToggleStmtNetProfit = async (stmt: BankStatementTransaction) => {
+    const { included } = isStmtInNetProfit(stmt);
+    const inc = new Set(npConfig.includedBankStmtIds);
+    const exc = new Set(npConfig.excludedBankStmtIds);
+    if (included) {
+      inc.delete(stmt.id);
+      exc.add(stmt.id);
+    } else {
+      exc.delete(stmt.id);
+      inc.add(stmt.id);
+    }
+    const next: NetProfitFormulaConfig = {
+      ...npConfig,
+      includedBankStmtIds: Array.from(inc),
+      excludedBankStmtIds: Array.from(exc),
+    };
+    setTogglingNpId(stmt.id);
+    try {
+      setNpConfig(next);
+      await saveNetProfitFormulaConfig(next);
+      triggerRefresh();
+    } catch (err: any) {
+      alert("Failed to update Net Profit link: " + (err?.message || err));
+      loadNetProfitFormulaConfig().then(setNpConfig).catch(() => {});
+    } finally {
+      setTogglingNpId(null);
+    }
+  };
+
   // Load bank accounts
   const loadAccounts = () => {
     setLoading(true);
@@ -188,11 +253,13 @@ export function Banking() {
       getBusinessEntities(),
       getCategories(),
       getEntities(),
+      getTransactions(),
     ])
-      .then(([beList, catList, entList]) => {
+      .then(([beList, catList, entList, txnList]) => {
         setEntities(beList);
         setCategories(catList);
         setContacts(entList);
+        setLedgerTxns(txnList);
       })
       .catch(console.error);
   }, [refreshTrigger]);
@@ -510,6 +577,7 @@ export function Banking() {
         defaultEntityId: csvDefaultContactId !== "none" ? csvDefaultContactId : null,
         rows: parsedRows,
         importBatch: batchId,
+        manualLinkOnly: manualLinkFirst,
       });
 
       const activeWithBal = activeRows.filter((r) => r.balance != null);
@@ -598,6 +666,7 @@ export function Banking() {
         bankAccountId: selectedBankId,
         businessEntityId: stmtBizEntityId !== "none" ? stmtBizEntityId : (activeAccount?.business_entity_id || selectedEntityId || null),
         categoryId: stmtCategoryId !== "auto" ? stmtCategoryId : null,
+        manualLinkOnly: manualLinkFirst,
         entityId: stmtContactId !== "none" ? stmtContactId : null,
         notes: stmtNotes.trim() || null,
         date: stmtDate,
@@ -1182,8 +1251,7 @@ export function Banking() {
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 flex items-center justify-between">
                 <span className="flex items-center gap-2">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
-                  <strong>Cloud Duplicate Check:</strong> {underReviewStatements.length} statement entries matched an existing
-                  cloud bank statement or ledger transaction. Review and choose whether to add, link, or delete them.
+                  <strong>Manual Linking &amp; Review:</strong> {underReviewStatements.length} statement entries are waiting to be manually linked to an existing ledger transaction, added as a new transaction, dismissed, or deleted.
                 </span>
               </div>
 
@@ -1337,6 +1405,62 @@ export function Banking() {
                         </div>
                       </div>
 
+                      {/* Manual Link to Existing Ledger Transaction */}
+                      <div className="pt-2 border-t border-border/50 flex flex-col sm:flex-row sm:items-end gap-2 text-xs">
+                        <div className="flex-1 space-y-0.5">
+                          <Label className="text-[10px] text-emerald-400 font-semibold">
+                            Link to Existing Ledger Transaction (Manual Reconciliation)
+                          </Label>
+                          <Select
+                            value={manualLinkTxnMap[stmt.id] || ""}
+                            onValueChange={(v) =>
+                              setManualLinkTxnMap((prev) => ({ ...prev, [stmt.id]: v }))
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs border-emerald-500/30">
+                              <SelectValue placeholder="Search & pick an existing transaction to link..." />
+                            </SelectTrigger>
+                            <SelectContent searchable searchPlaceholder="Search date, amount, party, note...">
+                              {ledgerTxns
+                                .filter((t) => t.type === (isOut ? "OUT" : "IN"))
+                                .slice(0, 150)
+                                .map((t) => (
+                                  <SelectItem key={t.id} value={t.id}>
+                                    {new Date(t.date).toLocaleDateString()} • ₹{Number(t.amount).toLocaleString()} • {t.entity_name || t.category_name || "General"}{t.notes ? ` (${t.notes.slice(0, 28)})` : ""}
+                                  </SelectItem>
+                                ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isBusy || !manualLinkTxnMap[stmt.id]}
+                          onClick={async () => {
+                            const txnId = manualLinkTxnMap[stmt.id];
+                            if (!txnId) return;
+                            setResolvingId(stmt.id);
+                            try {
+                              await mergeStatementWithTransaction(stmt.id, txnId);
+                              setManualLinkTxnMap((prev) => {
+                                const next = { ...prev };
+                                delete next[stmt.id];
+                                return next;
+                              });
+                              triggerRefresh();
+                              loadStatements();
+                            } catch (err: any) {
+                              alert("Failed to link statement: " + (err?.message || err));
+                            } finally {
+                              setResolvingId(null);
+                            }
+                          }}
+                          className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shrink-0"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Link Selected
+                        </Button>
+                      </div>
+
                       {/* Action Buttons Row */}
                       <div className="pt-2 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
                         <div className="text-xs text-muted-foreground italic max-w-xl">
@@ -1486,16 +1610,36 @@ export function Banking() {
                           {stmt.balance != null ? `₹${Number(stmt.balance).toLocaleString()}` : "—"}
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={
-                              stmt.review_status === "merged"
-                                ? "border-blue-500/40 text-blue-400 bg-blue-500/10 text-[10px]"
-                                : "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]"
-                            }
-                          >
-                            {stmt.review_status === "merged" ? "LINKED" : "AUTO ADDED"}
-                          </Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge
+                              variant="outline"
+                              className={
+                                stmt.review_status === "merged"
+                                  ? "border-blue-500/40 text-blue-400 bg-blue-500/10 text-[10px]"
+                                  : "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]"
+                              }
+                            >
+                              {stmt.review_status === "merged" ? "LINKED" : "AUTO ADDED"}
+                            </Badge>
+                            {(() => {
+                              const np = isStmtInNetProfit(stmt);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={togglingNpId === stmt.id}
+                                  onClick={() => handleToggleStmtNetProfit(stmt)}
+                                  title={np.included ? "Included in Net Profit — click to exclude" : "Excluded from Net Profit — click to include"}
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold cursor-pointer transition-colors ${
+                                    np.included
+                                      ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                                      : "border-zinc-700 bg-transparent text-zinc-400 hover:border-amber-500/40 hover:text-amber-300"
+                                  }`}
+                                >
+                                  {np.included ? `In P&L${np.reason ? ` • ${np.reason}` : ""}` : "+ Link P&L"}
+                                </button>
+                              );
+                            })()}
+                          </div>
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
@@ -1617,18 +1761,38 @@ export function Banking() {
                           {stmt.balance != null ? `₹${Number(stmt.balance).toLocaleString()}` : "—"}
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={
-                              stmt.review_status === "under_review"
-                                ? "border-amber-500/40 text-amber-400 bg-amber-500/10 text-[10px]"
-                                : stmt.review_status === "dismissed"
-                                ? "border-zinc-500 text-zinc-400 bg-zinc-800/40 text-[10px]"
-                                : "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]"
-                            }
-                          >
-                            {(stmt.review_status || "auto_added").replace("_", " ").toUpperCase()}
-                          </Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge
+                              variant="outline"
+                              className={
+                                stmt.review_status === "under_review"
+                                  ? "border-amber-500/40 text-amber-400 bg-amber-500/10 text-[10px]"
+                                  : stmt.review_status === "dismissed"
+                                  ? "border-zinc-500 text-zinc-400 bg-zinc-800/40 text-[10px]"
+                                  : "border-emerald-500/40 text-emerald-400 bg-emerald-500/10 text-[10px]"
+                              }
+                            >
+                              {(stmt.review_status || "auto_added").replace("_", " ").toUpperCase()}
+                            </Badge>
+                            {(() => {
+                              const np = isStmtInNetProfit(stmt);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={togglingNpId === stmt.id}
+                                  onClick={() => handleToggleStmtNetProfit(stmt)}
+                                  title={np.included ? "Included in Net Profit — click to exclude" : "Excluded from Net Profit — click to include"}
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold cursor-pointer transition-colors ${
+                                    np.included
+                                      ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                                      : "border-zinc-700 bg-transparent text-zinc-400 hover:border-amber-500/40 hover:text-amber-300"
+                                  }`}
+                                >
+                                  {np.included ? `In P&L${np.reason ? ` • ${np.reason}` : ""}` : "+ Link P&L"}
+                                </button>
+                              );
+                            })()}
+                          </div>
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
@@ -1880,6 +2044,18 @@ export function Banking() {
                 </label>
               );
             })()}
+
+            <label className="flex items-center gap-2 p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={manualLinkFirst}
+                onChange={(e) => setManualLinkFirst(e.target.checked)}
+                className="rounded border-amber-500/50"
+              />
+              <span>
+                <strong>Manual Link First (Recommended):</strong> Hold all imported rows in Under Review so you can link each manually before reconciling (no auto-created ledger entries)
+              </span>
+            </label>
 
             {isImporting && (
               <div className="p-3 rounded-lg border bg-background space-y-2">

@@ -74,7 +74,7 @@ export function SalesVoucher() {
   const [paymentMethod, setPaymentMethod] = useState<string>("cash");
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>("");
   const [finalAmount, setFinalAmount] = useState<string>("");
-  const [taxPercent, setTaxPercent] = useState<string>("0");
+  const [taxAmountInput, setTaxAmountInput] = useState<string>("0");
   const [billDescription, setBillDescription] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
   const [customReference, setCustomReference] = useState<string>("");
@@ -141,7 +141,7 @@ export function SalesVoucher() {
     setPaymentMethod("cash");
     setSelectedBankAccountId("");
     setFinalAmount("");
-    setTaxPercent("0");
+    setTaxAmountInput("0");
     setBillDescription("");
     setNarration("");
     setCustomReference("");
@@ -253,11 +253,11 @@ export function SalesVoucher() {
     return found || sellerState;
   }, [shippingSameAsBuyer, shippingStateCode, shippingGstin, shippingState, placeOfSupplyCode, sellerState]);
 
-  // ---- Automated Tax Split & Round Off Calculation (Final Amount Only) ----
+  // ---- Automated Tax Split & Round Off Calculation (Manual Base + Manual Tax) ----
   const enteredAmount = Math.max(0, parseFloat(finalAmount) || 0);
-  const avgTaxRate = Math.max(0, parseFloat(taxPercent) || 0);
   const subtotal = Math.round(enteredAmount * 100) / 100;
-  const taxTotal = Math.round((subtotal * avgTaxRate) / 100 * 100) / 100;
+  const taxTotal = Math.round(Math.max(0, parseFloat(taxAmountInput) || 0) * 100) / 100;
+  const avgTaxRate = subtotal > 0 ? Math.round((taxTotal / subtotal) * 10000) / 100 : 0;
 
   // Intra-State (CGST + SGST) vs Inter-State (IGST)
   const isInterState = sellerState.code !== placeOfSupply.code;
@@ -443,9 +443,7 @@ export function SalesVoucher() {
       }
 
       setFinalAmount(String(full.subtotal ?? full.total_amount ?? 0));
-      setTaxPercent(
-        full.subtotal > 0 ? String(Math.round((Number(full.tax_amount || 0) / Number(full.subtotal)) * 100)) : "0"
-      );
+      setTaxAmountInput(String(full.tax_amount ?? 0));
       setBillDescription(full.lines?.[0]?.description || "");
       setOpen(true);
     } catch (err: any) {
@@ -1128,31 +1126,37 @@ export function SalesVoucher() {
               )}
             </div>
 
-            {/* Final Amount Only Section */}
+            {/* Manual Base Price + Manual Tax Section */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-md border bg-muted/20">
               <div className="space-y-1">
-                <Label className="text-xs font-semibold">Final Amount (₹) *</Label>
+                <Label className="text-xs font-semibold">Base Price / Taxable Value (₹) *</Label>
                 <Input
                   type="number"
                   min="0"
                   step="0.01"
-                  placeholder="Enter final invoice amount"
+                  placeholder="Enter base price before tax"
                   value={finalAmount}
                   onChange={(e) => setFinalAmount(e.target.value)}
                   className="h-9 text-sm font-bold font-mono"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">GST / Tax % (Optional)</Label>
+                <Label className="text-xs font-semibold flex items-center justify-between">
+                  <span>GST / Tax Amount (₹)</span>
+                  {subtotal > 0 && taxTotal > 0 && (
+                    <span className="text-[10px] font-mono text-amber-400">
+                      {avgTaxRate}% eff.
+                    </span>
+                  )}
+                </Label>
                 <Input
                   type="number"
                   min="0"
-                  max="28"
-                  step="0.5"
-                  placeholder="0"
-                  value={taxPercent}
-                  onChange={(e) => setTaxPercent(e.target.value)}
-                  className="h-9 text-xs font-mono"
+                  step="0.01"
+                  placeholder="Enter manual tax amount"
+                  value={taxAmountInput}
+                  onChange={(e) => setTaxAmountInput(e.target.value)}
+                  className="h-9 text-sm font-bold font-mono text-amber-400"
                 />
               </div>
               <div className="space-y-1">

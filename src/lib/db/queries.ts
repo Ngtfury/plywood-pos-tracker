@@ -625,6 +625,9 @@ export async function recordCreditPayment(params: {
   transaction_id?: string | null;
   payment_date?: string;
   notes?: string;
+  category_id?: string | null;
+  business_entity_id?: string | null;
+  custom_data?: Record<string, any>;
 }): Promise<void> {
   const supabase = getSupabase();
   const paymentAmount = Number(params.amount);
@@ -701,17 +704,25 @@ export async function recordCreditPayment(params: {
   }]);
 
   // 3. DUAL ENTRY: Insert immediate cashflow transaction into transactions
-  let defaultCatId: string | null = null;
-  const { data: validCats } = await supabase
-    .from('categories')
-    .select('id')
-    .or(`type.eq.${params.payment_type},type.eq.BOTH`)
-    .limit(1);
-  if (validCats && validCats.length > 0) {
-    defaultCatId = validCats[0].id;
+  let defaultCatId: string | null = params.category_id || null;
+  if (!defaultCatId) {
+    const { data: validCats } = await supabase
+      .from('categories')
+      .select('id')
+      .or(`type.eq.${params.payment_type},type.eq.BOTH`)
+      .limit(1);
+    if (validCats && validCats.length > 0) {
+      defaultCatId = validCats[0].id;
+    }
   }
 
   const cashTxnId = `txn_settle_${Date.now()}`;
+  const mergedCustom: Record<string, any> = {
+    ...(params.custom_data || {}),
+    is_credit_settlement: true,
+    payment_id: paymentId,
+    linked_bill_id: params.transaction_id || (openTxns.length > 0 ? openTxns[0].id : null),
+  };
   await supabase.from('transactions').insert([{
     id: cashTxnId,
     type: params.payment_type,
@@ -723,9 +734,16 @@ export async function recordCreditPayment(params: {
     date: paymentDate,
     category_id: defaultCatId,
     entity_id: params.entity_id,
+    business_entity_id: params.business_entity_id || mergedCustom.business_entity_id || null,
+    reference: mergedCustom.payment_reference || null,
     notes: params.notes ? `Credit Settlement: ${params.notes}` : `Credit Settlement Installment`,
-    custom_data: { is_credit_settlement: true, payment_id: paymentId }
+    custom_data: mergedCustom
   }]);
+  if (mergedCustom.bank_account_id) {
+    try {
+      await supabase.rpc('refresh_bank_account_balance', { p_bank_account_id: mergedCustom.bank_account_id });
+    } catch {}
+  }
 }
 
 export async function addCreditRecord(params: {
@@ -1120,6 +1138,11 @@ export function calculateCompanyCurrentBalance(
     payment_method?: string | null;
     status?: string | null;
     business_entity_id?: string | null;
+  }>,
+  journalPartPayments?: Array<{
+    narration?: string | null;
+    status?: string | null;
+    business_entity_id?: string | null;
   }>
 ): { currentBalance: number; totalCashIn: number; totalCashOut: number } {
   let totalCashIn = 0;
@@ -1189,6 +1212,19 @@ export function calculateCompanyCurrentBalance(
     if (amt > 0) totalCashOut += amt;
   }
 
+  // Include General Journal Part Payments paid in Cash (tagged [PAYFOR:...][CASH:<amt>])
+  for (const j of journalPartPayments || []) {
+    if (j.status && j.status !== 'posted') continue;
+    if (companyId && companyId !== 'ALL' && j.business_entity_id && j.business_entity_id !== companyId) {
+      continue;
+    }
+    const m = (j.narration || '').match(/\[CASH:([0-9.]+)\]/);
+    if (m) {
+      const cashPart = Number(m[1]) || 0;
+      if (cashPart > 0) totalCashOut += cashPart;
+    }
+  }
+
   const currentBalance = Math.round((openingBalance + totalCashIn - totalCashOut) * 100) / 100;
   return {
     currentBalance,
@@ -1211,7 +1247,7 @@ export async function getCompanyLiveCashBalance(companyId?: string | null): Prom
   salaryRecords: any[];
 }> {
   const supabase = getSupabase();
-  const [txns, opBal, { data: vchs }, { data: sals }] = await Promise.all([
+  const [txns, opBal, { data: vchs }, { data: sals }, { data: jPartPays }] = await Promise.all([
     getTransactions(),
     getCompanyOpeningBalance(companyId),
     supabase
@@ -1223,9 +1259,14 @@ export async function getCompanyLiveCashBalance(companyId?: string | null): Prom
       .from('salary_records')
       .select('paid_amount, payment_method, status, business_entity_id')
       .eq('payment_method', 'cash'),
+    supabase
+      .from('journal_entries')
+      .select('narration, status, business_entity_id')
+      .eq('status', 'posted')
+      .like('narration', '%[CASH:%'),
   ]);
 
-  const stats = calculateCompanyCurrentBalance(txns, opBal, companyId, vchs || [], sals || []);
+  const stats = calculateCompanyCurrentBalance(txns, opBal, companyId, vchs || [], sals || [], jPartPays || []);
   return {
     ...stats,
     openingBalance: opBal,

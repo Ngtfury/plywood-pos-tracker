@@ -43,7 +43,8 @@ export function PurchaseVoucher() {
   const [voucherNumber, setVoucherNumber] = useState("");
   const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [supplierId, setSupplierId] = useState("");
-  const [finalAmount, setFinalAmount] = useState("");
+  const [baseAmount, setBaseAmount] = useState("");
+  const [taxAmountInput, setTaxAmountInput] = useState("0");
   const [billDescription, setBillDescription] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("credit");
   const [paidNow, setPaidNow] = useState("0");
@@ -89,7 +90,8 @@ export function PurchaseVoucher() {
     }
     setVoucherDate(new Date().toISOString().split("T")[0]);
     setSupplierId("");
-    setFinalAmount("");
+    setBaseAmount("");
+    setTaxAmountInput("0");
     setBillDescription("");
     setPaymentMethod("credit");
     setPaidNow("0");
@@ -109,7 +111,8 @@ export function PurchaseVoucher() {
       setVoucherNumber(full.voucher_number);
       setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
       setSupplierId(full.party_entity_id || "");
-      setFinalAmount(String(full.total_amount ?? 0));
+      setBaseAmount(String(full.subtotal ?? full.total_amount ?? 0));
+      setTaxAmountInput(String(full.tax_amount ?? 0));
       setBillDescription(full.lines?.[0]?.description || "");
       setPaymentMethod(full.payment_method || "credit");
       setPaidNow(String(full.paid_amount ?? 0));
@@ -121,11 +124,12 @@ export function PurchaseVoucher() {
     }
   };
 
-  const grandTotal = Math.round((parseFloat(finalAmount) || 0) * 100) / 100;
-  const subtotal = grandTotal;
-  const totalTax = 0;
+  const subtotal = Math.round((parseFloat(baseAmount) || 0) * 100) / 100;
+  const totalTax = Math.round(Math.max(0, parseFloat(taxAmountInput) || 0) * 100) / 100;
+  const grandTotal = Math.round((subtotal + totalTax) * 100) / 100;
+  const effectiveTaxPercent = subtotal > 0 ? Math.round((totalTax / subtotal) * 10000) / 100 : 0;
   const paidAmount = parseFloat(paidNow) || 0;
-  const balanceDue = Math.max(0, grandTotal - paidAmount);
+  const balanceDue = Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100);
   const paymentStatus: "paid" | "partial" | "unpaid" =
     balanceDue === 0 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
 
@@ -135,8 +139,8 @@ export function PurchaseVoucher() {
       alert("Please select a supplier.");
       return;
     }
-    if (grandTotal <= 0) {
-      alert("Please enter a valid Final Amount greater than 0.");
+    if (subtotal <= 0) {
+      alert("Please enter a valid Base Price greater than 0.");
       return;
     }
 
@@ -148,8 +152,8 @@ export function PurchaseVoucher() {
         voucher_number: voucherNumber,
         voucher_date: voucherDate + "T12:00:00Z",
         party_entity_id: supplierId,
-        subtotal: grandTotal,
-        tax_amount: 0,
+        subtotal,
+        tax_amount: totalTax,
         total_amount: grandTotal,
         paid_amount: paidAmount,
         balance_due: balanceDue,
@@ -169,9 +173,9 @@ export function PurchaseVoucher() {
             unit: null,
             quantity: 1,
             quantity_sqft: null,
-            rate: grandTotal,
-            tax_percent: 0,
-            tax_amount: 0,
+            rate: subtotal,
+            tax_percent: effectiveTaxPercent,
+            tax_amount: totalTax,
             line_total: grandTotal,
             debit_account_id: "acc_purchase",
             credit_account_id: "acc_payable",
@@ -356,7 +360,7 @@ export function PurchaseVoucher() {
             <TableBody>
               {vouchers.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
                     No purchase vouchers found. Click "New Purchase Invoice" to record supplier bills.
                   </TableCell>
                 </TableRow>
@@ -494,19 +498,38 @@ export function PurchaseVoucher() {
               </div>
             </div>
 
-            {/* Final Amount Only Section */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t pt-3">
+            {/* Manual Base Price + Manual Tax Section */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t pt-3">
               <div className="space-y-1">
-                <Label className="text-xs font-semibold">Final Bill Amount (₹) *</Label>
+                <Label className="text-xs font-semibold">Base Price / Taxable Value (₹) *</Label>
                 <Input
                   type="number"
-                  value={finalAmount}
-                  onChange={(e) => setFinalAmount(e.target.value)}
+                  value={baseAmount}
+                  onChange={(e) => setBaseAmount(e.target.value)}
                   min="0"
                   step="0.01"
-                  placeholder="Enter final purchase bill amount"
+                  placeholder="Enter base price before tax"
                   className="h-9 text-sm font-bold font-mono"
                   required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold flex items-center justify-between">
+                  <span>Tax Amount (₹)</span>
+                  {subtotal > 0 && totalTax > 0 && (
+                    <span className="text-[10px] font-mono text-amber-400">
+                      {effectiveTaxPercent}% eff.
+                    </span>
+                  )}
+                </Label>
+                <Input
+                  type="number"
+                  value={taxAmountInput}
+                  onChange={(e) => setTaxAmountInput(e.target.value)}
+                  min="0"
+                  step="0.01"
+                  placeholder="Enter manual tax amount"
+                  className="h-9 text-sm font-bold font-mono text-amber-400"
                 />
               </div>
               <div className="space-y-1">
@@ -563,24 +586,26 @@ export function PurchaseVoucher() {
 
               <div className="p-3 rounded-lg border border-border/80 bg-muted/40 space-y-2 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal:</span>
-                  <span className="font-semibold">₹{subtotal.toLocaleString()}</span>
+                  <span className="text-muted-foreground">Base Price (Subtotal):</span>
+                  <span className="font-semibold font-mono">₹{subtotal.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Tax Total:</span>
-                  <span>₹{totalTax.toLocaleString()}</span>
+                  <span className="text-muted-foreground">
+                    Manual Tax{subtotal > 0 && totalTax > 0 ? ` (${effectiveTaxPercent}%)` : ""}:
+                  </span>
+                  <span className="font-mono text-amber-400">₹{totalTax.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between text-sm font-bold border-t pt-1 text-rose-400">
-                  <span>Grand Total:</span>
-                  <span>₹{grandTotal.toLocaleString()}</span>
+                  <span>Grand Total (Base + Tax):</span>
+                  <span className="font-mono">₹{grandTotal.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between pt-1 border-t text-muted-foreground">
                   <span>Paid Now:</span>
-                  <span className="text-emerald-400 font-semibold">₹{paidAmount.toLocaleString()}</span>
+                  <span className="text-emerald-400 font-semibold font-mono">₹{paidAmount.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between font-bold text-amber-400">
                   <span>Payable Balance Due:</span>
-                  <span>₹{balanceDue.toLocaleString()}</span>
+                  <span className="font-mono">₹{balanceDue.toLocaleString()}</span>
                 </div>
               </div>
             </div>
@@ -592,7 +617,7 @@ export function PurchaseVoucher() {
             </Button>
             <Button
               onClick={handleSaveVoucher}
-              disabled={saving || !supplierId || grandTotal <= 0}
+              disabled={saving || !supplierId || subtotal <= 0}
               className="bg-emerald-600 hover:bg-emerald-500 text-white h-8 text-xs cursor-pointer"
             >
               {saving ? "Posting..." : "Confirm & Post Purchase"}

@@ -629,6 +629,27 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
       p_business_entity_id: businessEntityId || null,
     });
     if (!error && Array.isArray(data) && data.length > 0) {
+      // Subtract any General Journal Part Payments paid from each bank account (tagged [BANK:<amt>:<bankId>])
+      const { data: jBankPays } = await supabase
+        .from('journal_entries')
+        .select('narration, status')
+        .eq('status', 'posted')
+        .like('narration', '%[BANK:%');
+      if (jBankPays && jBankPays.length > 0) {
+        const jOutByBank: Record<string, number> = {};
+        for (const j of jBankPays) {
+          const matches = (j.narration || '').matchAll(/\[BANK:([0-9.]+):([^\]]+)\]/g);
+          for (const m of matches) {
+            const amt = Number(m[1]) || 0;
+            const bid = m[2];
+            if (amt > 0 && bid) jOutByBank[bid] = (jOutByBank[bid] || 0) + amt;
+          }
+        }
+        return (data as BankAccount[]).map((b) => ({
+          ...b,
+          current_balance: Math.round(((Number(b.current_balance) || 0) - (jOutByBank[b.id] || 0)) * 100) / 100,
+        }));
+      }
       return data as BankAccount[];
     }
   } catch (rpcErr) {
@@ -704,7 +725,7 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
             if (page.length < 1000) break;
           }
 
-          const [{ data: vchs }, { data: sals }] = await Promise.all([
+          const [{ data: vchs }, { data: sals }, { data: jBankPays }] = await Promise.all([
             supabase
               .from('vouchers')
               .select('bank_account_id, voucher_type, paid_amount, payment_method, status')
@@ -714,6 +735,11 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
               .from('salary_records')
               .select('bank_account_id, paid_amount, payment_method, status')
               .in('bank_account_id', bankIds),
+            supabase
+              .from('journal_entries')
+              .select('narration, status')
+              .eq('status', 'posted')
+              .like('narration', '%[BANK:%'),
           ]);
 
           for (const t of allTxns) {
@@ -733,6 +759,14 @@ export async function getBankAccounts(businessEntityId?: string): Promise<BankAc
             if (!['partial', 'paid'].includes(s.status || '')) continue;
             if (!['bank', 'cheque', 'upi'].includes(s.payment_method || '')) continue;
             flowByBank[s.bank_account_id] -= Number(s.paid_amount) || 0;
+          }
+          for (const j of jBankPays || []) {
+            const matches = (j.narration || '').matchAll(/\[BANK:([0-9.]+):([^\]]+)\]/g);
+            for (const m of matches) {
+              const amt = Number(m[1]) || 0;
+              const bid = m[2];
+              if (amt > 0 && bid && flowByBank[bid] !== undefined) flowByBank[bid] -= amt;
+            }
           }
         } catch {
           // Fallback to stored current_balance if flow query unavailable
@@ -852,7 +886,7 @@ export async function getBankAccountBalanceBreakdown(bankAccountId: string): Pro
     if (page.length < 1000) break;
   }
 
-  const [{ data: acc }, { data: vchs }, { data: sals }] = await Promise.all([
+  const [{ data: acc }, { data: vchs }, { data: sals }, { data: jBankPays }] = await Promise.all([
     supabase.from('bank_accounts').select('opening_balance, current_balance').eq('id', bankAccountId).single(),
     supabase
       .from('vouchers')
@@ -863,6 +897,11 @@ export async function getBankAccountBalanceBreakdown(bankAccountId: string): Pro
       .from('salary_records')
       .select('paid_amount, payment_method, status')
       .eq('bank_account_id', bankAccountId),
+    supabase
+      .from('journal_entries')
+      .select('narration, status')
+      .eq('status', 'posted')
+      .like('narration', `%[BANK:%:${bankAccountId}]%`),
   ]);
 
   const openingBalance = Number(acc?.opening_balance) || 0;
@@ -887,6 +926,13 @@ export async function getBankAccountBalanceBreakdown(bankAccountId: string): Pro
     if (!['partial', 'paid'].includes(s.status || '')) continue;
     if (!['bank', 'cheque', 'upi'].includes(s.payment_method || '')) continue;
     bankOutflow += Number(s.paid_amount) || 0;
+  }
+
+  for (const j of jBankPays || []) {
+    const matches = (j.narration || '').matchAll(/\[BANK:([0-9.]+):([^\]]+)\]/g);
+    for (const m of matches) {
+      if (m[2] === bankAccountId) bankOutflow += Number(m[1]) || 0;
+    }
   }
 
   const currentBalance = Math.round((openingBalance + bankInflow - bankOutflow) * 100) / 100;

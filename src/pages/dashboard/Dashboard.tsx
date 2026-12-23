@@ -22,7 +22,8 @@ import {
   Landmark,
 } from "lucide-react";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
-import { getPnlSummary, getVouchers, getBusinessEntities, getBankAccounts } from "@/lib/db/accounting";
+import { getVouchers, getBusinessEntities, getBankAccounts } from "@/lib/db/accounting";
+import { fetchFinancialSnapshot } from "@/lib/financials";
 import type { BankAccount } from "@/lib/db/erp";
 import {
   getCompanyLiveCashBalance,
@@ -89,7 +90,7 @@ export function Dashboard() {
 
     Promise.all([
       getTransactions(),
-      getPnlSummary({
+      fetchFinancialSnapshot({
         businessEntityId: selectedEntityId || undefined,
         fromDate,
         toDate,
@@ -110,7 +111,13 @@ export function Dashboard() {
     ])
       .then(([txns, pnl, unpaidPur, unpaidSal, liveCash, entList, bnkList]) => {
         setAllTransactions(txns);
-        setPnlData(pnl);
+        setPnlData({
+          totalSales: pnl.totalSales,
+          totalPurchase: pnl.totalPurchase,
+          totalExpenses: pnl.totalExpenses + pnl.bankChargesTotal + pnl.otherBankDebitsTotal + pnl.quickExpenseTotal + pnl.manualSubtractTotal,
+          grossProfit: pnl.grossProfit,
+          netProfit: pnl.netProfit,
+        });
         setBankAccounts(bnkList.filter((b) => b.is_active !== false));
 
         const payables = unpaidPur.reduce((s: number, v: any) => s + (Number(v.balance_due) || 0), 0);
@@ -456,7 +463,9 @@ export function Dashboard() {
                   <Landmark className="h-4 w-4 text-blue-400 shrink-0" />
                   <span className="truncate">{bank.bank_name}</span>
                 </CardTitle>
-                <span className="text-[11px] font-mono text-muted-foreground">A/c: {bank.account_no}</span>
+                <span className="text-[11px] font-mono text-muted-foreground">
+                  A/c: {bank.account_no}{bank.branch_name ? ` • ${bank.branch_name}` : ""}
+                </span>
               </div>
               <Button
                 size="sm"

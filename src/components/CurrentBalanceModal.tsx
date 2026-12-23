@@ -64,7 +64,17 @@ interface BalanceLogEntry {
   previousBalance: number;
   newBalance: number;
   note?: string;
+  sourceBankId?: string;
+  sourceBankLabel?: string;
 }
+
+function formatBankIdentifier(bank?: BankAccount | null): string {
+  if (!bank) return "";
+  const parts = [`${bank.bank_name} • A/c: ${bank.account_no}`];
+  if (bank.branch_name) parts.push(`(${bank.branch_name})`);
+  return parts.join(" ");
+}
+
 
 interface CurrentBalanceModalProps {
   isOpen: boolean;
@@ -103,6 +113,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
   const [amountInput, setAmountInput] = useState<string>("");
   const [entryDateInput, setEntryDateInput] = useState<string>(() => new Date().toISOString().split("T")[0]);
   const [noteInput, setNoteInput] = useState<string>("");
+  const [sourceBankId, setSourceBankId] = useState<string>("NONE");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [balanceLogs, setBalanceLogs] = useState<BalanceLogEntry[]>([]);
   const [showLogs, setShowLogs] = useState<boolean>(false);
@@ -113,6 +124,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
   const [editLogAction, setEditLogAction] = useState<"SET" | "ADD">("ADD");
   const [editLogAmount, setEditLogAmount] = useState<string>("");
   const [editLogNote, setEditLogNote] = useState<string>("");
+  const [editLogSourceBankId, setEditLogSourceBankId] = useState<string>("NONE");
   const [logActionSaving, setLogActionSaving] = useState<boolean>(false);
 
   useEffect(() => {
@@ -121,6 +133,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       setAmountInput("");
       setEntryDateInput(new Date().toISOString().split("T")[0]);
       setNoteInput("");
+      setSourceBankId("NONE");
       setEditingLogId(null);
       setFeedback(null);
     }
@@ -215,6 +228,11 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       if (balanceScope === "CASH") {
         const compId = targetEntityId || null;
         const prevBal = cashStats.currentBalance;
+        const chosenSourceBank =
+          sourceBankId && sourceBankId !== "NONE"
+            ? bankAccounts.find((b) => b.id === sourceBankId) || null
+            : null;
+        const sourceLabel = chosenSourceBank ? formatBankIdentifier(chosenSourceBank) : undefined;
         if (mode === "SET_CURRENT") {
           await setCompanyDesiredCurrentBalance(val, transactions, compId, cashVouchers, cashSalaries);
           setFeedback({
@@ -232,6 +250,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             previousBalance: prevBal,
             newBalance: val,
             note: cleanNote,
+            sourceBankId: chosenSourceBank?.id,
+            sourceBankLabel: sourceLabel,
           };
         } else {
           if (val <= 0) {
@@ -242,7 +262,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
           await addFundsToCompanyBalance(val, compId);
           setFeedback({
             type: "success",
-            text: `Added ₹${val.toLocaleString()} to Cash in Hand (${activeCompanyName})!`,
+            text: `Added ₹${val.toLocaleString()} to Cash in Hand (${activeCompanyName})${sourceLabel ? ` — Bank used: ${sourceLabel}` : ""}!`,
           });
           logEntry = {
             id: `blog_${Date.now()}`,
@@ -255,6 +275,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
             previousBalance: prevBal,
             newBalance: Math.round((prevBal + val) * 100) / 100,
             note: cleanNote,
+            sourceBankId: chosenSourceBank?.id,
+            sourceBankLabel: sourceLabel,
           };
         }
         const refreshed = await getCompanyLiveCashBalance(compId);
@@ -328,6 +350,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
       triggerRefresh();
       setAmountInput("");
       setNoteInput("");
+      setSourceBankId("NONE");
       setTimeout(() => {
         onClose();
       }, 900);
@@ -359,6 +382,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
     setEditLogAction(log.action);
     setEditLogAmount(String(log.amount));
     setEditLogNote(log.note || "");
+    setEditLogSourceBankId(log.sourceBankId || "NONE");
   };
 
   const handleSaveEditLog = async (orig: BalanceLogEntry) => {
@@ -404,6 +428,11 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
         updatedNewBal = Math.round((orig.previousBalance + newAmt) * 100) / 100;
       }
 
+      const editedSourceBank =
+        orig.scope === "CASH" && editLogSourceBankId && editLogSourceBankId !== "NONE"
+          ? bankAccounts.find((b) => b.id === editLogSourceBankId) || null
+          : null;
+
       const nextLogs = balanceLogs.map((l) =>
         l.id === orig.id
           ? {
@@ -414,6 +443,13 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               amount: newAmt,
               newBalance: updatedNewBal,
               note: editLogNote.trim() || undefined,
+              sourceBankId: orig.scope === "CASH" ? editedSourceBank?.id : l.sourceBankId,
+              sourceBankLabel:
+                orig.scope === "CASH"
+                  ? editedSourceBank
+                    ? formatBankIdentifier(editedSourceBank)
+                    : undefined
+                  : l.sourceBankLabel,
             }
           : l
       );
@@ -615,7 +651,7 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                     <SelectContent className="bg-zinc-900 border-zinc-800 text-xs">
                       {bankAccounts.map((b) => (
                         <SelectItem key={b.id} value={b.id}>
-                          {b.bank_name} • {b.account_no} (₹{Number(b.current_balance || 0).toLocaleString()})
+                          {formatBankIdentifier(b)} • Bal: ₹{Number(b.current_balance || 0).toLocaleString("en-IN")}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -626,8 +662,8 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                 <div className="p-4 rounded-2xl bg-gradient-to-br from-zinc-950 via-zinc-950/90 to-blue-950/20 border border-blue-500/20 shadow-lg">
                   <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
                     <span>Bank Live Balance</span>
-                    <span className="font-mono text-[11px] text-blue-400 font-semibold truncate max-w-[200px]">
-                      {activeBank?.bank_name} ({activeBank?.account_no})
+                    <span className="font-mono text-[11px] text-blue-400 font-semibold truncate max-w-[260px]">
+                      {formatBankIdentifier(activeBank)}
                     </span>
                   </div>
                   <div
@@ -728,7 +764,38 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
               </p>
             </div>
 
-            {/* 5. Date & Note Fields */}
+            {/* 5. Source Bank Account (for distinguishing OD accounts when adding Cash) */}
+            {balanceScope === "CASH" && bankAccounts.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-blue-500/25 bg-blue-500/5 p-3">
+                <Label className="text-xs text-blue-300 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <Landmark className="h-3.5 w-3.5 text-blue-400" />
+                    Which Bank Account Was Used? (Optional)
+                  </span>
+                  <span className="text-[10px] text-zinc-400">Label only — no bank deduction</span>
+                </Label>
+                <Select value={sourceBankId} onValueChange={setSourceBankId}>
+                  <SelectTrigger className="h-9 bg-zinc-950/80 border-blue-500/30 text-xs">
+                    <SelectValue placeholder="Select bank / OD account" />
+                  </SelectTrigger>
+                  <SelectContent className="bg-zinc-900 border-zinc-800 text-xs">
+                    <SelectItem value="NONE">None / Direct Physical Cash</SelectItem>
+                    {bankAccounts.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {formatBankIdentifier(b)} • Bal: ₹{Number(b.current_balance || 0).toLocaleString("en-IN")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {sourceBankId !== "NONE" && (
+                  <p className="text-[10px] text-blue-300/90">
+                    Tagged as using: <span className="font-mono font-semibold">{formatBankIdentifier(bankAccounts.find((b) => b.id === sourceBankId))}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 6. Date & Note Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-xs text-zinc-300">Date</Label>
@@ -880,6 +947,21 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                                 {logActionSaving ? "Saving..." : "Save"}
                               </Button>
                             </div>
+                            {log.scope === "CASH" && bankAccounts.length > 0 && (
+                              <Select value={editLogSourceBankId} onValueChange={setEditLogSourceBankId}>
+                                <SelectTrigger className="h-7 text-[11px] bg-zinc-900 border-blue-500/30">
+                                  <SelectValue placeholder="Source bank / OD account" />
+                                </SelectTrigger>
+                                <SelectContent className="bg-zinc-900 border-zinc-800 text-xs">
+                                  <SelectItem value="NONE">None / Direct Physical Cash</SelectItem>
+                                  {bankAccounts.map((b) => (
+                                    <SelectItem key={b.id} value={b.id}>
+                                      {formatBankIdentifier(b)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            )}
                           </div>
                         );
                       }
@@ -909,6 +991,12 @@ export function CurrentBalanceModal({ isOpen, onClose }: CurrentBalanceModalProp
                               {new Date(log.timestamp).toLocaleString()}
                               {log.note ? ` • ${log.note}` : ""}
                             </div>
+                            {log.sourceBankLabel && (
+                              <div className="mt-1 inline-flex items-center gap-1 rounded bg-blue-500/15 border border-blue-500/30 px-1.5 py-0.5 text-[10px] text-blue-300 font-mono">
+                                <Landmark className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">Bank used: {log.sourceBankLabel}</span>
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <div className="text-right font-mono">
