@@ -204,7 +204,7 @@ export function Transactions() {
           return haystack.includes(q);
         });
         return (
-      <div className="rounded-md border bg-card overflow-x-auto relative min-h-[300px]">
+      <div className="rounded-md border bg-card overflow-hidden relative min-h-[300px]">
         {isDeleting && <IosLoadingOverlay text="Deleting transactions..." />}
 
         {loading ? (
@@ -235,7 +235,7 @@ export function Transactions() {
               <TableHead>Payment Breakdown</TableHead>
               <TableHead>Credit / Balance</TableHead>
               <TableHead>Notes</TableHead>
-              <TableHead>Actions</TableHead>
+              <TableHead className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -306,7 +306,7 @@ export function Transactions() {
                       }
 
                       return (
-                        <div className="text-xs space-y-0.5 min-w-44">
+                        <div className="text-xs space-y-0.5 min-w-[140px] max-w-[200px]">
                           <div className="font-medium flex items-center gap-1.5">
                             <span>{paymentMode}</span>
                             {isCreditTxn && (
@@ -341,20 +341,20 @@ export function Transactions() {
                       <span className="text-xs text-muted-foreground">Settled</span>
                     )}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
+                  <TableCell className="text-muted-foreground max-w-[180px] truncate" title={txn.notes || ""}>
                     {txn.notes || "—"}
                   </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-1">
+                  <TableCell className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1">
                       <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-blue-400 hover:text-blue-300 cursor-pointer"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs text-blue-400 border-blue-500/30 hover:bg-blue-500/10 hover:text-blue-300 cursor-pointer"
                         onClick={() => setEditingTransaction(txn)}
                         aria-label={`Edit ${txn.type === "IN" ? "income" : "expense"} transaction`}
                         title="Edit transaction"
                       >
-                        <Pencil className="h-3.5 w-3.5" />
+                        <Pencil className="h-3.5 w-3.5 mr-1" /> Edit
                       </Button>
                       <Button
                         variant="ghost"
