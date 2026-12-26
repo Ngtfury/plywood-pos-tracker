@@ -404,7 +404,7 @@ export async function getStockMovements(params: {
     .from('stock_movements')
     .select(`
       *,
-      products(name, brand),
+      products(name, brand, category, unit),
       product_variants(size, thickness),
       business_entities(name)
     `)
@@ -423,6 +423,8 @@ export async function getStockMovements(params: {
     ...r,
     product_name: r.products?.name ?? undefined,
     product_brand: r.products?.brand ?? null,
+    product_category: r.products?.category ?? undefined,
+    product_unit: r.products?.unit ?? undefined,
     variant_size: r.product_variants?.size ?? null,
     variant_thickness: r.product_variants?.thickness ?? null,
     business_entity_name: r.business_entities?.name ?? undefined,

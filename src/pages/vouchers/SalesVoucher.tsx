@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
+import { VoucherStockLogPanel } from "@/components/erp/VoucherStockLogPanel";
 import { IosLoadingView } from "@/components/ui/IosSpinner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +22,7 @@ import {
 } from "lucide-react";
 import type {
   Voucher, VoucherLine, BankAccount, BusinessEntity, PartyCreditWarning, VoucherTaxSplit,
-  Product, ProductVariant, UnitOfMeasurement, StockBalance,
+  Product, ProductVariant, UnitOfMeasurement, StockBalance, StockMovement,
 } from "@/lib/db/erp";
 import {
   sqftToSqm, formatVoucherReference, numberToIndianWords,
@@ -32,7 +33,7 @@ import {
   getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
   getBankAccounts, getVoucherWithLines, getBusinessEntities, getPartyCreditWarning,
 } from "@/lib/db/accounting";
-import { getProducts, getProductVariants, getUnitsOfMeasurement, getStockBalances } from "@/lib/db/inventory";
+import { getProducts, getProductVariants, getUnitsOfMeasurement, getStockBalances, getStockMovements } from "@/lib/db/inventory";
 import { getEntities } from "@/lib/db/queries";
 import type { Entity } from "@/lib/db/queries";
 
@@ -80,7 +81,9 @@ export function SalesVoucher() {
   const { selectedBusinessEntityId, triggerRefresh, refreshTrigger } = useStore();
 
   // List state
+  const [activeTab, setActiveTab] = useState<"INVOICES" | "STOCK_LOGS">("INVOICES");
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [saleMovements, setSaleMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(true);
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
@@ -164,17 +167,27 @@ export function SalesVoucher() {
   // Print Entire Sales Register Modal
   const [registerPrintOpen, setRegisterPrintOpen] = useState(false);
 
-  // ---- Load vouchers ----
+  // ---- Load vouchers & sales stock deduction logs ----
   const loadVouchers = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await getVouchers({
-        businessEntityId: selectedBusinessEntityId ?? undefined,
-        voucherType: "sales",
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-      });
+      const [data, moves] = await Promise.all([
+        getVouchers({
+          businessEntityId: selectedBusinessEntityId ?? undefined,
+          voucherType: "sales",
+          fromDate: fromDate || undefined,
+          toDate: toDate || undefined,
+        }),
+        getStockMovements({
+          businessEntityId: selectedBusinessEntityId ?? undefined,
+          movementType: "sale",
+          fromDate: fromDate ? `${fromDate}T00:00:00Z` : undefined,
+          toDate: toDate ? `${toDate}T23:59:59Z` : undefined,
+          limit: 500,
+        }),
+      ]);
       setVouchers(data);
+      setSaleMovements(moves);
     } finally {
       setLoading(false);
     }
@@ -865,7 +878,32 @@ export function SalesVoucher() {
         </div>
       </div>
 
+      {/* Segmented View Tabs (No clutter) */}
+      <div className="flex flex-wrap items-center gap-2 border-b pb-2">
+        <Button
+          size="sm"
+          variant={activeTab === "INVOICES" ? "default" : "outline"}
+          onClick={() => setActiveTab("INVOICES")}
+          className="h-8 text-xs font-medium cursor-pointer"
+        >
+          <FileText className="h-3.5 w-3.5 mr-1.5" />
+          Sales Invoices ({vouchers.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={activeTab === "STOCK_LOGS" ? "default" : "outline"}
+          onClick={() => setActiveTab("STOCK_LOGS")}
+          className="h-8 text-xs font-medium cursor-pointer"
+        >
+          Stock Deduction Logs ({saleMovements.length})
+        </Button>
+      </div>
+
       {/* Filters */}
+      {activeTab === "STOCK_LOGS" ? (
+        <VoucherStockLogPanel mode="sale" movements={saleMovements} vouchers={vouchers} />
+      ) : (
+      <>
       <Card>
         <CardContent className="pt-4">
           <div className="flex flex-wrap gap-3 items-end">
@@ -1107,6 +1145,8 @@ export function SalesVoucher() {
           )}
         </CardContent>
       </Card>
+      </>
+      )}
 
       {/* New Sales Voucher Dialog */}
       <Dialog open={open} onOpenChange={setOpen}>
@@ -1547,11 +1587,31 @@ export function SalesVoucher() {
                           </SelectTrigger>
                           <SelectContent searchable searchPlaceholder="Search product / brand...">
                             <SelectItem value="__none__">— Amount Only (No Stock Deduct) —</SelectItem>
-                            {products.map((p) => (
-                              <SelectItem key={p.id} value={p.id}>
-                                {p.brand ? `[${p.brand}] ` : ""}{p.name} ({p.category})
-                              </SelectItem>
-                            ))}
+                            {products.map((p) => {
+                              const pVars = variants.filter((v) => v.product_id === p.id);
+                              const isVen = p.category === "face_veneer" || p.category === "other_veneer";
+                              const isRaw = p.category === "wood" || p.category === "gum_resin" || p.category === "other";
+                              const totalBal = stockBalances
+                                .filter((sb) => sb.product_id === p.id)
+                                .reduce(
+                                  (sum, sb) =>
+                                    sum +
+                                    (isVen
+                                      ? Number(sb.qty_pieces || 0)
+                                      : isRaw
+                                        ? Number(sb.qty_other || 0)
+                                        : Number(sb.qty_sheets || 0)),
+                                  0
+                                );
+                              const uLbl = isVen ? "pcs" : isRaw ? (p.unit || "units") : "sheets";
+                              return (
+                                <SelectItem key={p.id} value={p.id}>
+                                  {p.brand ? `[${p.brand}] ` : ""}{p.name} ({p.category}){" — "}
+                                  {totalBal > 0 ? `${totalBal.toLocaleString()} ${uLbl} in stock` : "0 in stock"}
+                                  {pVars.length > 0 ? ` (${pVars.length} sizes)` : ""}
+                                </SelectItem>
+                              );
+                            })}
                           </SelectContent>
                         </Select>
                       </div>
@@ -1573,11 +1633,17 @@ export function SalesVoucher() {
                               <SelectValue placeholder="Size / mm" />
                             </SelectTrigger>
                             <SelectContent searchable searchPlaceholder="Search size / mm...">
-                              {pVariants.map((v) => (
-                                <SelectItem key={v.id} value={v.id}>
-                                  {v.size} {v.thickness ? `• ${v.thickness}mm` : ""}
-                                </SelectItem>
-                              ))}
+                              {pVariants.map((v) => {
+                                const vBal = stockBalances.find(
+                                  (sb) => sb.product_id === line.product_id && sb.variant_id === v.id
+                                );
+                                const vSheets = Number(vBal?.qty_sheets || 0);
+                                return (
+                                  <SelectItem key={v.id} value={v.id}>
+                                    {v.size} {v.thickness ? `• ${v.thickness}mm` : ""} — {vSheets.toLocaleString()} sheets
+                                  </SelectItem>
+                                );
+                              })}
                             </SelectContent>
                           </Select>
                         </div>
@@ -2167,7 +2233,8 @@ export function SalesVoucher() {
                   </thead>
                   <tbody className="divide-y divide-gray-200">
                     {(printVoucher.lines || []).map((line, idx) => {
-                      const unitLabel = line.unit === "sqm" ? "SQM" : line.unit === "sqft" ? "SQFT" : "NOS";
+                      const rawUnit = (line.unit || "").toUpperCase();
+                      const unitLabel = line.unit === "sqm" ? "SQM" : line.unit === "sqft" ? "SQFT" : rawUnit || "NOS";
                       const sqmQty = line.quantity_sqft ? sqftToSqm(line.quantity_sqft) : 0;
                       const lineHsn = getHsnCodeForProduct({
                         name: line.product_name || line.description,
@@ -2182,9 +2249,9 @@ export function SalesVoucher() {
                             </div>
                           </td>
                           <td className="p-1.5 border-r border-black/80 text-center font-mono">{lineHsn}</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.quantity} NOS</td>
+                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.quantity} {rawUnit || "NOS"}</td>
                           <td className="p-1.5 border-r border-black/80 text-right font-mono">
-                            {line.unit === "sqm" ? `${sqmQty.toFixed(4)} SQM` : line.quantity_sqft ? `${line.quantity_sqft.toFixed(2)} SQFT` : `${line.quantity} NOS`}
+                            {line.unit === "sqm" ? `${sqmQty.toFixed(4)} SQM` : line.quantity_sqft ? `${line.quantity_sqft.toFixed(2)} SQFT` : `${line.quantity} ${rawUnit || "NOS"}`}
                           </td>
                           <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.rate.toFixed(2)}</td>
                           <td className="p-1.5 border-r border-black/80 text-center font-semibold">{unitLabel}</td>
@@ -2198,7 +2265,10 @@ export function SalesVoucher() {
                     <tr className="border-t border-black/80 font-bold bg-gray-50">
                       <td colSpan={3} className="p-1.5 text-right border-r border-black/80 uppercase">Subtotal</td>
                       <td className="p-1.5 text-right border-r border-black/80 font-mono">
-                        {(printVoucher.lines || []).reduce((s, l) => s + l.quantity, 0)} NOS
+                        {(printVoucher.lines || []).reduce((s, l) => s + (Number(l.quantity) || 0), 0)}{" "}
+                        {(printVoucher.lines || []).length === 1 && printVoucher.lines?.[0]?.unit
+                          ? printVoucher.lines[0].unit.toUpperCase()
+                          : "UNITS"}
                       </td>
                       <td colSpan={3} className="p-1.5 border-r border-black/80"></td>
                       <td className="p-1.5 text-right font-mono">{printVoucher.subtotal.toFixed(2)}</td>

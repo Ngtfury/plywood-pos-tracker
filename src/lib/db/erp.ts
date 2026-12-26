@@ -151,9 +151,12 @@ export interface StockMovement {
   narration: string | null;
   movement_date: string;
   created_at: string;
+  unit_cost?: number;
   // joined
   product_name?: string;
   product_brand?: string | null;
+  product_category?: string;
+  product_unit?: string;
   variant_size?: string | null;
   variant_thickness?: number | null;
   business_entity_name?: string;
