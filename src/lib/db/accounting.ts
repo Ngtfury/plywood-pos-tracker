@@ -67,7 +67,8 @@ export async function getVouchers(params: {
       *,
       business_entities(name, gstin, address, phone),
       entities(name, type, gstin, address, phone),
-      bank_accounts(bank_name, account_no, ifsc, branch_name)
+      bank_accounts(bank_name, account_no, ifsc, branch_name),
+      voucher_lines(id, product_id, variant_id, description, unit, quantity, quantity_sqft, rate, tax_percent, tax_amount, line_total)
     `)
     .eq('status', 'posted')
     .order('voucher_date', { ascending: false });
@@ -98,6 +99,7 @@ export async function getVouchers(params: {
       shipping: meta.shipping,
       round_off: meta.roundOff,
       tax_split: meta.taxSplit,
+      lines: Array.isArray(r.voucher_lines) ? r.voucher_lines : undefined,
     };
   });
 }
@@ -111,6 +113,7 @@ export async function getVoucherWithLines(voucherId: string): Promise<Voucher | 
       business_entities(name, gstin, address, phone),
       entities(name, type, gstin, address, phone),
       bank_accounts(bank_name, account_no, ifsc, branch_name),
+      voucher_lines(id, product_id, variant_id, description, unit, quantity, quantity_sqft, rate, tax_percent, tax_amount, line_total),
       voucher_lines(
         *,
         products(name),

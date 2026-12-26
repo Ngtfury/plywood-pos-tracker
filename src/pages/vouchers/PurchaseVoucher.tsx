@@ -19,12 +19,12 @@ import {
 import {
   PlusCircle, Trash2, ShoppingCart, Clock, XCircle, Pencil, AlertTriangle,
 } from "lucide-react";
-import type { Voucher, Product, ProductVariant, UnitOfMeasurement, PartyCreditWarning } from "@/lib/db/erp";
+import type { Voucher, Product, ProductVariant, UnitOfMeasurement, PartyCreditWarning, StockBalance } from "@/lib/db/erp";
 import { getSqftPerSheet } from "@/lib/db/erp";
 import {
   getVouchers, getVoucherWithLines, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, getPartyCreditWarning,
 } from "@/lib/db/accounting";
-import { getProducts, getProductVariants, getUnitsOfMeasurement } from "@/lib/db/inventory";
+import { getProducts, getProductVariants, getUnitsOfMeasurement, getStockBalances } from "@/lib/db/inventory";
 import { getEntities, Entity } from "@/lib/db/queries";
 
 interface FormLine {
@@ -67,6 +67,7 @@ export function PurchaseVoucher() {
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [suppliers, setSuppliers] = useState<Entity[]>([]);
   const [units, setUnits] = useState<UnitOfMeasurement[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Dialog State
@@ -94,8 +95,9 @@ export function PurchaseVoucher() {
       getProductVariants(),
       getEntities(),
       getUnitsOfMeasurement(),
+      getStockBalances(selectedEntityId || undefined),
     ])
-      .then(([vList, pList, varList, eList, uList]) => {
+      .then(([vList, pList, varList, eList, uList, sbList]) => {
         setVouchers(vList);
         setProducts(pList);
         setVariants(varList);
@@ -106,6 +108,7 @@ export function PurchaseVoucher() {
           })
         );
         setUnits(uList.filter((u) => u.is_active !== false));
+        setStockBalances(sbList);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -236,6 +239,14 @@ export function PurchaseVoucher() {
     }
     if (lines.some((l) => !l.product_id || l.quantity <= 0)) {
       alert("Please provide valid products and quantities for all lines.");
+      return;
+    }
+    const missingVariantLine = lines.find((l) => {
+      const pVars = variants.filter((v) => v.product_id === l.product_id);
+      return pVars.length > 0 && !l.variant_id;
+    });
+    if (missingVariantLine) {
+      alert("Please select a size / thickness variant for products that have variants so stock updates the exact row.");
       return;
     }
     if (partyWarning && balanceDue > 0 && (partyWarning.hasOverdueWarning || partyWarning.exceedsCreditLimit)) {
@@ -415,6 +426,7 @@ export function PurchaseVoucher() {
                 <TableHead>Invoice #</TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead>Supplier</TableHead>
+                <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Subtotal</TableHead>
                 <TableHead className="text-right">Tax</TableHead>
                 <TableHead className="text-right">Total (₹)</TableHead>
@@ -427,7 +439,7 @@ export function PurchaseVoucher() {
             <TableBody>
               {vouchers.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground text-sm">
+                  <TableCell colSpan={11} className="text-center py-8 text-muted-foreground text-sm">
                     No purchase vouchers found. Click "New Purchase Invoice" to record supplier bills.
                   </TableCell>
                 </TableRow>
@@ -437,6 +449,14 @@ export function PurchaseVoucher() {
                     <TableCell className="font-mono font-bold text-xs">{v.voucher_number}</TableCell>
                     <TableCell className="text-xs">{new Date(v.voucher_date).toLocaleDateString()}</TableCell>
                     <TableCell className="font-semibold text-xs">{v.party_entity_name || "—"}</TableCell>
+                    <TableCell className="text-right text-xs font-mono">
+                      {(() => {
+                        const qtySum = (v.lines || []).reduce((s, l) => s + (Number(l.quantity) || 0), 0);
+                        if (qtySum <= 0) return "—";
+                        const firstUnit = v.lines?.[0]?.unit || "units";
+                        return `${qtySum.toLocaleString()} ${v.lines && v.lines.length > 1 ? "units" : firstUnit}`;
+                      })()}
+                    </TableCell>
                     <TableCell className="text-right text-xs">₹{Number(v.subtotal).toLocaleString()}</TableCell>
                     <TableCell className="text-right text-xs">₹{Number(v.tax_amount).toLocaleString()}</TableCell>
                     <TableCell className="text-right font-bold text-xs text-rose-400">
@@ -610,7 +630,7 @@ export function PurchaseVoucher() {
                           <SelectTrigger className="h-8 text-xs">
                             <SelectValue placeholder="Select Item" />
                           </SelectTrigger>
-                          <SelectContent searchable searchPlaceholder="Search suppliers...">
+                          <SelectContent searchable searchPlaceholder="Search products...">
                             {products.map((p) => (
                               <SelectItem key={p.id} value={p.id}>
                                 {p.brand ? `[${p.brand}] ` : ""}{p.name} ({p.category})
@@ -630,7 +650,7 @@ export function PurchaseVoucher() {
                             <SelectTrigger className="h-8 text-xs">
                               <SelectValue placeholder="Size / mm" />
                             </SelectTrigger>
-                            <SelectContent searchable searchPlaceholder="Search suppliers...">
+                            <SelectContent searchable searchPlaceholder="Search variants...">
                               {pVariants.map((v) => (
                                 <SelectItem key={v.id} value={v.id}>
                                   {v.size} {v.thickness ? `• ${v.thickness}mm` : ""}
@@ -707,6 +727,42 @@ export function PurchaseVoucher() {
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
+
+                      {prod && (() => {
+                        const balRow = stockBalances.find(
+                          (sb) =>
+                            sb.product_id === prod.id &&
+                            (pVariants.length > 0 ? sb.variant_id === line.variant_id : !sb.variant_id)
+                        );
+                        const isVeneer = prod.category === "face_veneer" || prod.category === "other_veneer";
+                        const isRawOther = prod.category === "wood" || prod.category === "gum_resin" || prod.category === "other";
+                        const curStock = isVeneer
+                          ? Number(balRow?.qty_pieces || 0)
+                          : isRawOther
+                            ? Number(balRow?.qty_other || 0)
+                            : Number(balRow?.qty_sheets || 0);
+                        const stockUnit = isVeneer ? "pcs" : isRawOther ? (prod.unit || "units") : "sheets";
+                        const afterStock = Math.round((curStock + (Number(line.quantity) || 0)) * 100) / 100;
+                        const needVar = pVariants.length > 0 && !line.variant_id;
+                        return (
+                          <div className="col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 mt-1 border-t border-border/50 text-[11px]">
+                            <span className="text-muted-foreground">
+                              {needVar ? (
+                                <span className="text-amber-400">Select variant to preview live stock</span>
+                              ) : (
+                                <>
+                                  Current Stock: <strong className="font-mono text-foreground">{curStock.toLocaleString()} {stockUnit}</strong>
+                                  {" → "}
+                                  After Purchase: <strong className="font-mono text-emerald-400">{afterStock.toLocaleString()} {stockUnit}</strong>
+                                </>
+                              )}
+                            </span>
+                            {isPlywood && line.quantity_sqft > 0 && (
+                              <span className="font-mono text-blue-400">{line.quantity_sqft.toLocaleString()} sq.ft inward</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
