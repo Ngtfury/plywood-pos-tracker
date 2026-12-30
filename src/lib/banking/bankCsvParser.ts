@@ -6,15 +6,15 @@
 
 export interface ParsedStatementRow {
   rowNumber: number;
-  date: string;           // ISO format "YYYY-MM-DD"
-  valueDate?: string;     // ISO format "YYYY-MM-DD"
+  date: string; // ISO format "YYYY-MM-DD"
+  valueDate?: string; // ISO format "YYYY-MM-DD"
   particulars: string;
   chequeNo?: string;
-  withdrawals: number;    // Money OUT (Debit)
-  deposits: number;       // Money IN (Credit)
-  balance?: number;       // Closing Balance
-  type: 'IN' | 'OUT';     // Derived: 'OUT' if withdrawals > 0, else 'IN'
-  amount: number;         // Actual cash amount
+  withdrawals: number; // Money OUT (Debit)
+  deposits: number; // Money IN (Credit)
+  balance?: number; // Closing Balance
+  type: "IN" | "OUT"; // Derived: 'OUT' if withdrawals > 0, else 'IN'
+  amount: number; // Actual cash amount
   raw: Record<string, string>;
 }
 
@@ -28,9 +28,18 @@ export interface ParseResult {
 }
 
 const MONTH_MAP: Record<string, string> = {
-  jan: '01', feb: '02', mar: '03', apr: '04',
-  may: '05', jun: '06', jul: '07', aug: '08',
-  sep: '09', oct: '10', nov: '11', dec: '12',
+  jan: "01",
+  feb: "02",
+  mar: "03",
+  apr: "04",
+  may: "05",
+  jun: "06",
+  jul: "07",
+  aug: "08",
+  sep: "09",
+  oct: "10",
+  nov: "11",
+  dec: "12",
 };
 
 /**
@@ -41,6 +50,15 @@ const MONTH_MAP: Record<string, string> = {
  * - 2026-11-12 (YYYY-MM-DD)
  */
 export function parseBankDate(dateStr: string): string | null {
+  const iso = normalizeDate(dateStr);
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const check = new Date(iso + "T00:00:00Z");
+  return Number.isFinite(check.getTime()) && check.toISOString().startsWith(iso)
+    ? iso
+    : null;
+}
+
+function normalizeDate(dateStr: string): string | null {
   if (!dateStr) return null;
   const clean = dateStr.trim();
   if (!clean) return null;
@@ -48,7 +66,7 @@ export function parseBankDate(dateStr: string): string | null {
   // 1. Check format "12-Nov-26" or "12-Nov-2026" or "12 Nov 2026"
   const alphaMatch = clean.match(/^(\d{1,2})[-/ ]([A-Za-z]{3})[-/ ](\d{2,4})$/);
   if (alphaMatch) {
-    const day = alphaMatch[1].padStart(2, '0');
+    const day = alphaMatch[1].padStart(2, "0");
     const monthKey = alphaMatch[2].toLowerCase();
     const month = MONTH_MAP[monthKey];
     let year = alphaMatch[3];
@@ -61,30 +79,26 @@ export function parseBankDate(dateStr: string): string | null {
   }
 
   // 2. Check standard ISO format "YYYY-MM-DD"
-  const isoMatch = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  const isoMatch = clean.match(
+    /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$/,
+  );
   if (isoMatch) {
     const year = isoMatch[1];
-    const month = isoMatch[2].padStart(2, '0');
-    const day = isoMatch[3].padStart(2, '0');
+    const month = isoMatch[2].padStart(2, "0");
+    const day = isoMatch[3].padStart(2, "0");
     return `${year}-${month}-${day}`;
   }
 
   // 3. Check format "DD/MM/YYYY" or "DD-MM-YYYY"
   const dmyMatch = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
   if (dmyMatch) {
-    const day = dmyMatch[1].padStart(2, '0');
-    const month = dmyMatch[2].padStart(2, '0');
+    const day = dmyMatch[1].padStart(2, "0");
+    const month = dmyMatch[2].padStart(2, "0");
     let year = dmyMatch[3];
     if (year.length === 2) {
       year = parseInt(year, 10) < 50 ? `20${year}` : `19${year}`;
     }
     return `${year}-${month}-${day}`;
-  }
-
-  // Fallback to JS Date parse
-  const parsed = new Date(clean);
-  if (!isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
   }
 
   return null;
@@ -96,15 +110,31 @@ export function parseBankDate(dateStr: string): string | null {
  */
 export function parseBankAmount(val: any): number {
   if (val == null) return 0;
-  if (typeof val === 'number') return isNaN(val) ? 0 : Math.abs(val);
+  if (typeof val === "number") return isNaN(val) ? 0 : Math.abs(val);
 
   const str = String(val).trim();
-  if (!str || str.toLowerCase() === 'xx' || str === '-') return 0;
+  if (!str || str.toLowerCase() === "xx" || str === "-") return 0;
 
-  // Remove currency symbols, commas, and letters except minus & dot
-  const sanitized = str.replace(/[^0-9.-]/g, '');
-  const num = parseFloat(sanitized);
-  return isNaN(num) ? 0 : Math.abs(num);
+  const num = signedAmount(str);
+  return num == null ? 0 : Math.abs(num);
+}
+
+function signedAmount(raw?: string): number | null {
+  const text = (raw ?? "").trim();
+  if (!text || /^(xx|-)$/i.test(text)) return 0;
+  const clean = text
+    .replace(/^(?:INR|Rs\.?|₹|[$])\s*/i, "")
+    .replace(/\s*(Dr|Cr)\.?$/i, "")
+    .trim();
+  if (
+    !/^[-+]?(?:\d+|\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(
+      clean,
+    )
+  )
+    return null;
+  const amount = Number(clean.replace(/,/g, ""));
+  if (!Number.isFinite(amount)) return null;
+  return /Dr\.?$/i.test(text) ? -Math.abs(amount) : amount;
 }
 
 /**
@@ -112,21 +142,27 @@ export function parseBankAmount(val: any): number {
  */
 function splitCsvLine(line: string, delimiter: string): string[] {
   const result: string[] = [];
-  let current = '';
+  let current = "";
   let inQuotes = false;
 
   for (let i = 0; i < line.length; i++) {
     const char = line[i];
-    if (char === '"' || char === "'") {
+    if (char === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+        continue;
+      }
       inQuotes = !inQuotes;
     } else if (char === delimiter && !inQuotes) {
-      result.push(current.trim().replace(/^["']|["']$/g, ''));
-      current = '';
+      result.push(current.trim());
+      current = "";
     } else {
       current += char;
     }
   }
-  result.push(current.trim().replace(/^["']|["']$/g, ''));
+  if (inQuotes) return [];
+  result.push(current.trim());
   return result;
 }
 
@@ -134,14 +170,17 @@ function splitCsvLine(line: string, delimiter: string): string[] {
  * Detects the most appropriate delimiter (comma, tab, semicolon).
  */
 function detectDelimiter(lines: string[]): string {
-  const candidates = [',', '\t', ';'];
-  let best = ',';
+  const candidates = [",", "\t", ";"];
+  let best = ",";
   let maxCount = -1;
 
   for (const cand of candidates) {
     let total = 0;
     for (let i = 0; i < Math.min(5, lines.length); i++) {
-      total += (lines[i].match(new RegExp(cand === '\t' ? '\\t' : `\\${cand}`, 'g')) || []).length;
+      total += (
+        lines[i].match(new RegExp(cand === "\t" ? "\\t" : `\\${cand}`, "g")) ||
+        []
+      ).length;
     }
     if (total > maxCount) {
       maxCount = total;
@@ -156,12 +195,29 @@ function detectDelimiter(lines: string[]): string {
  */
 export function parseBankStatementCsv(csvText: string): ParseResult {
   if (!csvText || !csvText.trim()) {
-    return { success: false, rows: [], totalRows: 0, skippedRows: 0, error: 'Empty statement text provided.', detectedHeaders: [] };
+    return {
+      success: false,
+      rows: [],
+      totalRows: 0,
+      skippedRows: 0,
+      error: "Empty statement text provided.",
+      detectedHeaders: [],
+    };
   }
 
-  const rawLines = csvText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+  const rawLines = csvText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
   if (rawLines.length === 0) {
-    return { success: false, rows: [], totalRows: 0, skippedRows: 0, error: 'Statement contains no data lines.', detectedHeaders: [] };
+    return {
+      success: false,
+      rows: [],
+      totalRows: 0,
+      skippedRows: 0,
+      error: "Statement contains no data lines.",
+      detectedHeaders: [],
+    };
   }
 
   const delimiter = detectDelimiter(rawLines);
@@ -171,12 +227,22 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
   let headers: string[] = [];
 
   for (let i = 0; i < Math.min(25, rawLines.length); i++) {
-    const cols = splitCsvLine(rawLines[i], delimiter).map((c) => c.toLowerCase());
+    const cols = splitCsvLine(rawLines[i], delimiter).map((c) =>
+      c.toLowerCase(),
+    );
     const hasDate = cols.some((c) => /date/i.test(c));
-    const hasParticulars = cols.some((c) => /particular|desc|narration|details/i.test(c));
-    const hasAmount = cols.some((c) => /withdrawal|deposit|debit|credit|amount/i.test(c));
+    const hasParticulars = cols.some((c) =>
+      /particular|desc|narration|details/i.test(c),
+    );
+    const hasAmount = cols.some((c) =>
+      /withdrawal|deposit|debit|credit|amount/i.test(c),
+    );
 
-    if ((hasDate && hasParticulars) || (hasDate && hasAmount) || (hasParticulars && hasAmount)) {
+    if (
+      (hasDate && hasParticulars) ||
+      (hasDate && hasAmount) ||
+      (hasParticulars && hasAmount)
+    ) {
       headerIndex = i;
       headers = splitCsvLine(rawLines[i], delimiter);
       break;
@@ -201,19 +267,41 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
   headers.forEach((h, idx) => {
     const cleanH = h.toLowerCase().trim();
 
-    if (dateCol === -1 && /^(transaction\s*date|txn\s*date|trans\s*date|date)$/i.test(cleanH)) {
+    if (
+      dateCol === -1 &&
+      /^(transaction\s*date|txn\s*date|trans\s*date|date)$/i.test(cleanH)
+    ) {
       dateCol = idx;
     } else if (valueDateCol === -1 && /value\s*date/i.test(cleanH)) {
       valueDateCol = idx;
-    } else if (particularsCol === -1 && /^(particulars|description|narration|remarks|details|memo)$/i.test(cleanH)) {
+    } else if (
+      particularsCol === -1 &&
+      /^(particulars|description|narration|remarks|details|memo)$/i.test(cleanH)
+    ) {
       particularsCol = idx;
-    } else if (chequeCol === -1 && /^(cheque|chq|ref|utr|reference)/i.test(cleanH)) {
+    } else if (
+      chequeCol === -1 &&
+      /^(cheque|chq|ref|utr|reference)/i.test(cleanH)
+    ) {
       chequeCol = idx;
-    } else if (withdrawalsCol === -1 && /^(withdrawals|withdrawal|debit|dr|withdrawal\s*amt|debit\s*amt)/i.test(cleanH)) {
+    } else if (
+      withdrawalsCol === -1 &&
+      /^(withdrawals|withdrawal|debit|dr|withdrawal\s*amt|debit\s*amt)/i.test(
+        cleanH,
+      )
+    ) {
       withdrawalsCol = idx;
-    } else if (depositsCol === -1 && /^(deposits|deposit|credit|cr|deposit\s*amt|credit\s*amt)/i.test(cleanH)) {
+    } else if (
+      depositsCol === -1 &&
+      /^(deposits|deposit|credit|cr|deposit\s*amt|credit\s*amt)/i.test(cleanH)
+    ) {
       depositsCol = idx;
-    } else if (balanceCol === -1 && /^(balance|balance\s*amount|closing\s*bal|closing\s*balance|bal)/i.test(cleanH)) {
+    } else if (
+      balanceCol === -1 &&
+      /^(balance|balance\s*amount|closing\s*bal|closing\s*balance|bal)/i.test(
+        cleanH,
+      )
+    ) {
       balanceCol = idx;
     }
   });
@@ -223,7 +311,9 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
     dateCol = headers.findIndex((h) => /date/i.test(h));
   }
   if (particularsCol === -1) {
-    particularsCol = headers.findIndex((h) => /particular|desc|narrat/i.test(h));
+    particularsCol = headers.findIndex((h) =>
+      /particular|desc|narrat/i.test(h),
+    );
   }
   if (withdrawalsCol === -1) {
     withdrawalsCol = headers.findIndex((h) => /withdraw|debit|dr/i.test(h));
@@ -251,13 +341,33 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
       continue; // Skip lines without a valid date (like page footers, subheadings)
     }
 
-    const particulars = particularsCol >= 0 && cols[particularsCol] ? cols[particularsCol].trim() : 'Bank Transaction';
-    const chequeNo = chequeCol >= 0 && cols[chequeCol] ? cols[chequeCol].trim() : undefined;
-    const valueDate = valueDateCol >= 0 ? parseBankDate(cols[valueDateCol]) ?? undefined : undefined;
+    const particulars =
+      particularsCol >= 0 && cols[particularsCol]
+        ? cols[particularsCol].trim()
+        : "Bank Transaction";
+    const chequeNo =
+      chequeCol >= 0 && cols[chequeCol] ? cols[chequeCol].trim() : undefined;
+    const valueDate =
+      valueDateCol >= 0
+        ? (parseBankDate(cols[valueDateCol]) ?? undefined)
+        : undefined;
 
-    const withdrawals = withdrawalsCol >= 0 ? parseBankAmount(cols[withdrawalsCol]) : 0;
-    const deposits = depositsCol >= 0 ? parseBankAmount(cols[depositsCol]) : 0;
-    const balance = balanceCol >= 0 && cols[balanceCol] ? parseBankAmount(cols[balanceCol]) : undefined;
+    const debit = signedAmount(cols[withdrawalsCol]);
+    const credit = signedAmount(cols[depositsCol]);
+    const balance = cols[balanceCol]
+      ? signedAmount(cols[balanceCol])
+      : undefined;
+    if (
+      debit == null ||
+      credit == null ||
+      balance === null ||
+      (debit && credit)
+    ) {
+      skippedCount++;
+      continue;
+    }
+    const withdrawals = Math.abs(debit),
+      deposits = Math.abs(credit);
 
     // Must have at least a withdrawal or deposit > 0
     if (withdrawals <= 0 && deposits <= 0) {
@@ -265,12 +375,12 @@ export function parseBankStatementCsv(csvText: string): ParseResult {
       continue;
     }
 
-    const type: 'IN' | 'OUT' = withdrawals > 0 ? 'OUT' : 'IN';
+    const type: "IN" | "OUT" = withdrawals > 0 ? "OUT" : "IN";
     const amount = withdrawals > 0 ? withdrawals : deposits;
 
     const rowMap: Record<string, string> = {};
     headers.forEach((h, cIdx) => {
-      rowMap[h] = cols[cIdx] || '';
+      rowMap[h] = cols[cIdx] || "";
     });
 
     parsedRows.push({

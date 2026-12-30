@@ -1,3 +1,4 @@
+import { readPages } from "./pages";
 // ============================================================
 // INVENTORY DATABASE QUERIES
 // src/lib/db/inventory.ts
@@ -80,8 +81,7 @@ export async function getProducts(category?: string): Promise<Product[]> {
   const supabase = getSupabase();
   let q = supabase.from('products').select('*').order('name');
   if (category) q = q.eq('category', category);
-  const { data, error } = await q;
-  if (error) { console.warn('Error fetching products:', error.message); return []; }
+  const {data}=await readPages(q);
   return (data || []) as Product[];
 }
 
@@ -139,8 +139,7 @@ export async function getProductVariants(productId?: string): Promise<ProductVar
     .select('*, products(name, category)')
     .order('thickness', { ascending: true });
   if (productId) q = q.eq('product_id', productId);
-  const { data, error } = await q;
-  if (error) { console.warn('Error fetching product_variants:', error.message); return []; }
+  const {data}=await readPages(q);
   return ((data || []) as any[]).map(r => ({
     ...r,
     product_name: r.products?.name ?? undefined,
@@ -276,8 +275,7 @@ export async function getStockBalances(
     `);
   if (businessEntityId) q = q.eq('business_entity_id', businessEntityId);
   if (productId) q = q.eq('product_id', productId);
-  const { data, error } = await q;
-  if (error) { console.warn('Error fetching stock_balances:', error.message); return []; }
+  const {data}=await readPages(q);
   return ((data || []) as any[]).map(r => ({
     ...r,
     product_name: r.products?.name ?? undefined,
@@ -321,57 +319,12 @@ export async function updateStockBalance(params: {
   const oldPieces = Number(params.oldValues?.qty_pieces || 0);
   const oldOther = Number(params.oldValues?.qty_other || 0);
 
-  const deltaSheets = params.newQtySheets - oldSheets;
-  const deltaSqft = params.newQtySqft - oldSqft;
-  const deltaPieces = params.newQtyPieces - oldPieces;
-  const deltaOther = params.newQtyOther - oldOther;
-
-  const hasDelta = deltaSheets !== 0 || deltaSqft !== 0 || deltaPieces !== 0 || deltaOther !== 0;
-
-  // 1. Update the stock balance record directly
-  const { error: updateErr } = await supabase
-    .from('stock_balances')
-    .update({
-      qty_sheets: params.newQtySheets,
-      qty_sqft: params.newQtySqft,
-      qty_pieces: params.newQtyPieces,
-      qty_other: params.newQtyOther,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', params.stockBalanceId);
-
-  if (updateErr) {
-    console.error('Error updating stock balance:', updateErr);
-    throw updateErr;
-  }
-
-  // 2. If there is a change, record an audit stock movement
-  if (hasDelta) {
-    const isIncrease = deltaSheets >= 0 && deltaSqft >= 0 && deltaPieces >= 0 && deltaOther >= 0;
-    const isDecrease = deltaSheets <= 0 && deltaSqft <= 0 && deltaPieces <= 0 && deltaOther <= 0;
-    const movementType = isIncrease ? 'adjustment_in' : (isDecrease ? 'adjustment_out' : 'adjustment_in');
-    
-    try {
-      const moveId = `sm_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      await supabase.from('stock_movements').insert([{
-        id: moveId,
-        business_entity_id: params.businessEntityId,
-        product_id: params.productId,
-        variant_id: params.variantId || null,
-        movement_type: movementType,
-        qty_sheets: Math.abs(deltaSheets),
-        qty_sqft: Math.abs(deltaSqft),
-        qty_pieces: Math.abs(deltaPieces),
-        qty_other: Math.abs(deltaOther),
-        reference_id: params.stockBalanceId,
-        reference_type: 'manual_balance_edit',
-        narration: params.narration || 'Manual inventory edit / physical count correction',
-        movement_date: new Date().toISOString(),
-      }]);
-    } catch (moveErr) {
-      console.warn('Non-blocking: could not insert stock movement record:', moveErr);
-    }
-  }
+  const {error}=await supabase.rpc('adjust_balance_atomic',{
+    p_id:params.stockBalanceId, p_old:[oldSheets,oldSqft,oldPieces,oldOther],
+    p_values:[params.newQtySheets,params.newQtySqft,params.newQtyPieces,params.newQtyOther],
+    p_notes:params.narration || 'Physical stock count',
+  });
+  if(error) throw error;
 
   // 3. Record audit log
   await recordAuditLog({
@@ -417,8 +370,7 @@ export async function getStockMovements(params: {
   if (params.toDate) q = q.lte('movement_date', params.toDate);
   if (params.limit) q = q.limit(params.limit);
 
-  const { data, error } = await q;
-  if (error) { console.warn('Error fetching stock_movements:', error.message); return []; }
+  const {data}=await readPages(q,params.limit);
   return ((data || []) as any[]).map(r => ({
     ...r,
     product_name: r.products?.name ?? undefined,

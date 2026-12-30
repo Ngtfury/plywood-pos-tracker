@@ -1,3 +1,5 @@
+import { getBankAccountBalanceBreakdown } from "./accounting";
+import { readPages } from "./pages";
 // ============================================================
 // BANKING DATABASE QUERIES & BRS DUPLICATE REVIEW SERVICE
 // src/lib/db/banking.ts
@@ -59,12 +61,7 @@ export async function getBankStatementTransactions(params: {
   if (params.toDate) q = q.lte('txn_date', params.toDate);
   if (params.limit) q = q.limit(params.limit);
 
-  const { data, error } = await q;
-  if (error) {
-    console.warn('Error fetching bank_statement_transactions:', error.message);
-    return [];
-  }
-
+  const {data}=await readPages(q,params.limit);
   const rows = ((data || []) as any[]).map((r) => ({
     ...r,
     bank_name: r.bank_accounts?.bank_name ?? undefined,
@@ -419,50 +416,10 @@ async function refreshBankBalanceWithFallback(bankAccountId: string): Promise<vo
     // Fallback below
   }
 
-  // Fallback client recalculation so bank_accounts.current_balance stays updated
-  try {
-    const [{ data: acc }, { data: txns }, { data: vchs }, { data: sals }] = await Promise.all([
-      supabase.from('bank_accounts').select('opening_balance').eq('id', bankAccountId).single(),
-      supabase
-        .from('transactions')
-        .select('type, custom_data')
-        .eq('custom_data->>bank_account_id', bankAccountId),
-      supabase
-        .from('vouchers')
-        .select('voucher_type, paid_amount, payment_method, status')
-        .eq('bank_account_id', bankAccountId)
-        .eq('status', 'posted'),
-      supabase
-        .from('salary_records')
-        .select('paid_amount, payment_method, status')
-        .eq('bank_account_id', bankAccountId),
-    ]);
-
-    if (!acc) return;
-    let bal = Number(acc.opening_balance) || 0;
-    for (const t of txns || []) {
-      const bankAmt = Number(t.custom_data?.bank_amount) || 0;
-      if (bankAmt <= 0) continue;
-      bal += t.type === 'IN' ? bankAmt : -bankAmt;
-    }
-    for (const v of vchs || []) {
-      if (!['bank', 'cheque', 'upi'].includes(v.payment_method || '')) continue;
-      const amt = Number(v.paid_amount) || 0;
-      bal += (v.voucher_type === 'sales' || v.voucher_type === 'receipt') ? amt : -amt;
-    }
-    for (const s of sals || []) {
-      if (!['partial', 'paid'].includes(s.status || '')) continue;
-      if (!['bank', 'cheque', 'upi'].includes(s.payment_method || '')) continue;
-      bal -= Number(s.paid_amount) || 0;
-    }
-
-    await supabase
-      .from('bank_accounts')
-      .update({ current_balance: Math.round(bal * 100) / 100 })
-      .eq('id', bankAccountId);
-  } catch {
-    // Non-blocking
-  }
+  // Never overwrite a stored balance with an incomplete set of flows.
+  const {currentBalance}=await getBankAccountBalanceBreakdown(bankAccountId);
+  const {error}=await supabase.from('bank_accounts').update({current_balance:currentBalance}).eq('id',bankAccountId);
+  if(error) throw error;
 }
 
 export interface BatchImportResult {

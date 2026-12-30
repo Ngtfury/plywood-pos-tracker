@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -29,7 +30,7 @@ import {
   deleteJournalEntry,
   getAccounts,
   getVouchers,
-  applyVoucherSettlement,
+
   ensureTdsAccounts,
 } from "@/lib/db/accounting";
 import { getEntities, getTransactions, Entity, Transaction } from "@/lib/db/queries";
@@ -91,7 +92,7 @@ export function Journal() {
   const [tdsRatePct, setTdsRatePct] = useState("1");
   const [tdsBaseAmount, setTdsBaseAmount] = useState("");
   const [tdsAmount, setTdsAmount] = useState("");
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [entryDate, setEntryDate] = useState(() => localDay());
   const [reference, setReference] = useState("");
   const [narration, setNarration] = useState("");
   const [lines, setLines] = useState<FormJournalLine[]>([emptyDebitLine(), emptyCreditLine()]);
@@ -114,7 +115,7 @@ export function Journal() {
         setAccounts(accList);
         setEntities(entList);
         setVouchersList(vList.filter((v) => v.status === "posted" && (v.voucher_type === "purchase" || v.voucher_type === "sales")));
-        setCreditTxnsList(txnList.filter((t) => !t.custom_data?.is_credit_settlement && (t.total_amount || t.amount) > 0));
+        setCreditTxnsList(txnList.filter((t) => (!selectedEntityId || !t.business_entity_id || selectedEntityId===t.business_entity_id) && !t.custom_data?.is_credit_settlement && (t.total_amount || t.amount) > 0));
       })
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -250,7 +251,7 @@ export function Journal() {
     setTdsRatePct("1");
     setTdsBaseAmount("");
     setTdsAmount("");
-    setEntryDate(new Date().toISOString().split("T")[0]);
+    setEntryDate(localDay());
     setReference("");
     setNarration("");
     setLines([emptyDebitLine(), emptyCreditLine()]);
@@ -259,7 +260,7 @@ export function Journal() {
 
   const openEditJournal = (j: JournalEntry) => {
     setEditingJournal(j);
-    setEntryDate(j.entry_date ? j.entry_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+    setEntryDate(j.entry_date ? j.entry_date.split("T")[0] : localDay());
     setReference(j.reference || "");
     setNarration(j.narration || "");
     if (j.lines && j.lines.length > 0) {
@@ -348,39 +349,18 @@ export function Journal() {
           lines: payloadLines,
         });
       } else {
-        await insertJournalEntry({
-          business_entity_id: selectedEntityId!,
-          entry_date: entryDate + "T12:00:00Z",
-          reference: reference.trim() || null,
-          narration: narration.trim(),
-          lines: payloadLines,
-        });
-
-        // If TDS against Purchase/Sales bill, automatically reduce the open bill balance
+        const payload = {
+          business_entity_id: selectedEntityId!, entry_date: entryDate + "T12:00:00Z",
+          reference: reference.trim() || null, narration: narration.trim(), lines: payloadLines,
+        };
         if (journalMode === "tds" && tdsBillKey) {
-          const pickedOpt = tdsBillOptions.find((b) => b.key === tdsBillKey);
-          const settleAmt = totalDebit;
-          if (pickedOpt && settleAmt > 0) {
-            if (pickedOpt.source === "voucher") {
-              await applyVoucherSettlement(pickedOpt.id, settleAmt);
-            } else {
-              const supabase = getSupabase();
-              const { data: txRows } = await supabase.from("transactions").select("*").eq("id", pickedOpt.id).limit(1);
-              if (txRows && txRows.length > 0) {
-                const txn = txRows[0];
-                const total = Number(txn.total_amount ?? txn.amount) || 0;
-                const curPaid = Number(txn.paid_amount ?? 0);
-                const newPaid = Math.min(total, Math.round((curPaid + settleAmt) * 100) / 100);
-                const newBal = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-                await supabase.from("transactions").update({
-                  paid_amount: newPaid,
-                  balance_due: newBal,
-                  credit_status: newBal <= 0 ? "PAID" : "PARTIAL",
-                }).eq("id", txn.id);
-              }
-            }
-          }
-        }
+          const bill = tdsBillOptions.find(b=>b.key===tdsBillKey);
+          if(!bill) throw new Error("Please select an open bill.");
+          const {error} = await getSupabase().rpc("post_settled_journal",{p:{...payload,
+            party:bill.partyId, direction:tdsKind==="sales"?"IN":"OUT",
+            target:bill.source==="voucher"?bill.id:"txn:"+bill.id}});
+          if(error) throw error;
+        } else await insertJournalEntry(payload);
       }
 
       triggerRefresh();

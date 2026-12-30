@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -118,7 +119,7 @@ export function Banking() {
   // Manual Statement Modal (with full linking)
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [savingManual, setSavingManual] = useState(false);
-  const [stmtDate, setStmtDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [stmtDate, setStmtDate] = useState(() => localDay());
   const [stmtParticulars, setStmtParticulars] = useState("");
   const [stmtChequeNo, setStmtChequeNo] = useState("");
   const [stmtWithdrawal, setStmtWithdrawal] = useState("");
@@ -412,6 +413,7 @@ export function Banking() {
         return;
       }
 
+      if (parsed.skippedRows) alert(`Skipped ${parsed.skippedRows} non-transaction or invalid rows. Check the preview against your statement before importing.`);
       const defaultBiz = activeAccount?.business_entity_id || selectedEntityId || "none";
       setCsvDefaultBizId(defaultBiz);
       setCsvDefaultDepositCatId("auto");
@@ -522,7 +524,7 @@ export function Banking() {
       openAddBankModal();
       return;
     }
-    setStmtDate(new Date().toISOString().split("T")[0]);
+    setStmtDate(localDay());
     setStmtParticulars("");
     setStmtChequeNo("");
     setStmtWithdrawal("");

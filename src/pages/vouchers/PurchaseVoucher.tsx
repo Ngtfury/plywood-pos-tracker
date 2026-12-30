@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -98,7 +99,7 @@ export function PurchaseVoucher() {
   const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
-  const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [voucherDate, setVoucherDate] = useState(() => localDay());
   const [supplierId, setSupplierId] = useState("");
   const [supplierInvNo, setSupplierInvNo] = useState("");
   const [supplierInvDate, setSupplierInvDate] = useState("");
@@ -230,12 +231,12 @@ export function PurchaseVoucher() {
     setEditingVoucherId(null);
     resetTallySections();
     try {
-      const nextNum = await getNextVoucherNumber("PUR");
+      const nextNum = await getNextVoucherNumber("PUR",selectedEntityId);
       setVoucherNumber(nextNum);
     } catch {
       setVoucherNumber(`PUR-${new Date().getFullYear()}-0001`);
     }
-    setVoucherDate(new Date().toISOString().split("T")[0]);
+    setVoucherDate(localDay());
     setSupplierId("");
     setPlaceOfSupplyCode(companyState.code);
     setPaymentMethod("credit");
@@ -254,11 +255,11 @@ export function PurchaseVoucher() {
       }
       setEditingVoucherId(full.id);
       setVoucherNumber(full.voucher_number);
-      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : localDay());
       setSupplierId(full.party_entity_id || "");
       setPaymentMethod(full.payment_method || "credit");
       setSelectedBankAccountId(full.bank_account_id || "none");
-      setPaidNow(String(full.paid_amount ?? 0));
+      setPaidNow(String(full.upfront_amount ?? full.paid_amount ?? 0));
       setNarration(full.narration || "");
 
       const meta = parseVoucherReference(full.reference);
@@ -422,10 +423,12 @@ export function PurchaseVoucher() {
   }, [dialogOpen, supplierId, balanceDue, editingVoucherId]);
 
   const handleOpenPrint = async (voucherId: string) => {
+    setPrintVoucher(null);
     setLoadingPrint(true);
     setPrintModalOpen(true);
     try {
       const full = await getVoucherWithLines(voucherId);
+      if (!full) throw new Error("Voucher unavailable");
       setPrintVoucher(full);
     } catch {
       alert("Failed to load purchase voucher for print.");
@@ -437,6 +440,7 @@ export function PurchaseVoucher() {
 
   const handleSaveVoucher = async (andPrint: boolean = false) => {
     if (!selectedEntityId) return;
+    if (paidAmount>0 && ["bank","upi","cheque"].includes(paymentMethod) && (!selectedBankAccountId || selectedBankAccountId==="none")) return alert("Select the paying bank account.");
     if (!supplierId) {
       alert("Please select a supplier.");
       return;
@@ -1304,7 +1308,7 @@ export function PurchaseVoucher() {
                 <Printer className="h-5 w-5 text-primary" />
                 Purchase Voucher PDF Preview (Tally Format)
               </DialogTitle>
-              <Button size="sm" onClick={printCurrentModalDocument} className="gap-2">
+              <Button size="sm" disabled={loadingPrint || !printVoucher} onClick={printCurrentModalDocument} className="gap-2">
                 <Printer className="h-4 w-4" /> Print / Save PDF
               </Button>
             </div>

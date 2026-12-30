@@ -1,3 +1,4 @@
+import { dayBoundary } from "@/lib/dates";
 import { useEffect, useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -83,9 +84,9 @@ export function Dashboard() {
       const [yearStr, monthStr] = selectedMonth.split("-");
       const y = parseInt(yearStr, 10);
       const m = parseInt(monthStr, 10);
-      fromDate = `${y}-${String(m).padStart(2, "0")}-01T00:00:00Z`;
+      fromDate = dayBoundary(`${y}-${String(m).padStart(2, "0")}-01`);
       const lastDay = new Date(y, m, 0).getDate();
-      toDate = `${y}-${String(m).padStart(2, "0")}-${lastDay}T23:59:59Z`;
+      toDate = dayBoundary(`${y}-${String(m).padStart(2, "0")}-${lastDay}`,true);
     }
 
     Promise.all([
@@ -97,12 +98,12 @@ export function Dashboard() {
       }),
       getVouchers({
         voucherType: "purchase",
-        paymentStatus: "unpaid",
+        paymentStatus: "outstanding",
         businessEntityId: selectedEntityId || undefined,
       }),
       getVouchers({
         voucherType: "sales",
-        paymentStatus: "unpaid",
+        paymentStatus: "outstanding",
         businessEntityId: selectedEntityId || undefined,
       }),
       getCompanyOpeningBalance(selectedEntityId),
@@ -696,7 +697,7 @@ export function Dashboard() {
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
               <div>
                 <CardTitle className="text-sm font-medium">Invoiced Revenue</CardTitle>
-                <span className="text-[10px] text-muted-foreground font-normal">Posted Sales Vouchers</span>
+                <span className="text-[10px] text-muted-foreground font-normal">Sales and other income</span>
               </div>
               <Building2 className="h-4 w-4 text-primary" />
             </CardHeader>
@@ -705,7 +706,7 @@ export function Dashboard() {
                 ₹{accountingKPIs.netSales.toLocaleString()}
               </div>
               <p className="text-[11px] text-muted-foreground mt-1 flex justify-between">
-                <span>Material Cost:</span>
+                <span>Cost of goods sold</span>
                 <span className="font-semibold text-rose-400">₹{pnlData.totalPurchase.toLocaleString()}</span>
               </p>
             </CardContent>

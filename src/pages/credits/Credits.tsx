@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { 
   getCreditDashboardStats, 
@@ -93,7 +94,7 @@ export function Credits() {
   const [paymentEntityId, setPaymentEntityId] = useState<string>("");
   const [paymentType, setPaymentType] = useState<"IN" | "OUT">("IN");
   const [paymentAmount, setPaymentAmount] = useState("");
-  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [paymentDate, setPaymentDate] = useState(() => localDay());
   const [paymentNotes, setPaymentNotes] = useState("");
   const [paymentBillNumber, setPaymentBillNumber] = useState("");
   const [paymentBillId, setPaymentBillId] = useState<string>("fifo");
@@ -109,7 +110,7 @@ export function Credits() {
   const [addCreditTotal, setAddCreditTotal] = useState<string>("");
   const [addCreditPaidUpfront, setAddCreditPaidUpfront] = useState<string>("0");
   const [addCreditDueDate, setAddCreditDueDate] = useState<string>("");
-  const [addCreditDate, setAddCreditDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [addCreditDate, setAddCreditDate] = useState(() => localDay());
   const [addCreditNotes, setAddCreditNotes] = useState<string>("");
   const [addCreditLoading, setAddCreditLoading] = useState(false);
 
@@ -122,6 +123,7 @@ export function Credits() {
   const [editCreditNotes, setEditCreditNotes] = useState("");
   const [editCreditSaving, setEditCreditSaving] = useState(false);
 
+  const company = useStore(s=>s.selectedBusinessEntityId);
   const refreshTrigger = useStore(s => s.refreshTrigger);
   const triggerRefresh = useStore(s => s.triggerRefresh);
 
@@ -129,14 +131,14 @@ export function Credits() {
   useEffect(() => {
     setPageLoading(true);
     Promise.all([
-      getCreditDashboardStats().then(setStats),
-      getEntityCreditLedgers('ALL').then(setAllLedgers),
+      getCreditDashboardStats(company).then(setStats),
+      getEntityCreditLedgers('ALL',company).then(setAllLedgers),
       getCategories().then(setCategories),
       getEntities().then(setEntities)
     ])
       .catch(console.error)
       .finally(() => setPageLoading(false));
-  }, [refreshTrigger]);
+  }, [refreshTrigger,company]);
 
   // Keep passbook view updated reactively
   useEffect(() => {
@@ -230,7 +232,7 @@ export function Credits() {
       setPaymentAmount("");
     }
 
-    setPaymentDate(new Date().toISOString().split('T')[0]);
+    setPaymentDate(localDay());
     setPaymentNotes("");
     setPaymentBillNumber("");
     setPaymentBillId("fifo");
@@ -244,6 +246,7 @@ export function Credits() {
     setPaymentLoading(true);
     try {
       await recordCreditPayment({
+        business_entity_id: company,
         entity_id: paymentEntityId,
         amount: parseFloat(paymentAmount),
         payment_type: paymentType,
@@ -326,7 +329,7 @@ export function Credits() {
     setAddCreditTotal("");
     setAddCreditPaidUpfront("0");
     setAddCreditDueDate("");
-    setAddCreditDate(new Date().toISOString().split('T')[0]);
+    setAddCreditDate(localDay());
     setAddCreditNotes("");
     setAddCreditOpen(true);
   };
@@ -343,6 +346,7 @@ export function Credits() {
     setAddCreditLoading(true);
     try {
       await addCreditRecord({
+        business_entity_id: company,
         entity_id: addCreditEntityId,
         direction: addCreditDirection,
         total_amount: total,
@@ -393,10 +397,10 @@ export function Credits() {
   };
 
   const handleDeleteEntityCredits = async (entityId: string, entityName: string) => {
-    if (!window.confirm(`Are you sure you want to completely delete all credit transactions and payment history for ${entityName}?`)) return;
+    if (!window.confirm(`Delete credit records and reverse credit payments for ${entityName} in ${company ? "the selected company" : "all companies"}?`)) return;
     setActionLoading(`Deleting credits for ${entityName}...`);
     try {
-      await deleteEntityCredits(entityId);
+      await deleteEntityCredits(entityId,company);
       triggerRefresh();
     } catch (err: any) {
       alert("Failed to delete credits: " + (err?.message || err));

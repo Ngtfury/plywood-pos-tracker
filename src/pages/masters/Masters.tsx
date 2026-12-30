@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect } from "react";
 import { useStore } from "@/store";
 import { IosLoadingView, IosSpinner } from "@/components/ui/IosSpinner";
@@ -363,7 +364,7 @@ export function Masters() {
             </div>
             <Button
               onClick={() => {
-                setEmpForm({ name: "", designation: "", phone: "", monthly_salary: 0, join_date: new Date().toISOString().split("T")[0], is_active: true });
+                setEmpForm({ name: "", designation: "", phone: "", monthly_salary: 0, join_date: localDay(), is_active: true });
                 setEmpModalOpen(true);
               }}
               className="bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer h-8 text-xs"

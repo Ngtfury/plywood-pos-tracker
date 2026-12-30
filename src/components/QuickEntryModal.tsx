@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect } from "react";
 import { 
   Dialog, 
@@ -136,7 +137,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
   const [amount, setAmount] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [entityId, setEntityId] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => localDay());
   const [notes, setNotes] = useState("");
   const [notesManuallyEdited, setNotesManuallyEdited] = useState(false);
   const [customData, setCustomData] = useState<Record<string, any>>({});
@@ -219,7 +220,7 @@ export function QuickEntryModal({ type, isOpen, onClose, initialTransaction = nu
       setAmount(initialAmount);
       setCategoryId(initialTransaction?.category_id || "");
       setEntityId(initialTransaction?.entity_id || "none");
-      setDate(initialTransaction?.date ? initialTransaction.date.slice(0, 10) : new Date().toISOString().split('T')[0]);
+      setDate(initialTransaction?.date ? initialTransaction.date.slice(0, 10) : localDay());
       setNotes(initialTransaction?.notes || "");
       setNotesManuallyEdited(Boolean(initialTransaction?.notes));
       setCustomData(initialTransaction?.custom_data || {});

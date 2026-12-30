@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -60,7 +61,7 @@ export function Production() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Form Fields
-  const [prodDate, setProdDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [prodDate, setProdDate] = useState(() => localDay());
   const [selectedBrand, setSelectedBrand] = useState<string>("ALL");
   const [showNewBrandInput, setShowNewBrandInput] = useState(false);
   const [newBrandName, setNewBrandName] = useState("");
@@ -285,7 +286,7 @@ export function Production() {
       alert("Please select a specific Operating Business Entity at top header first.");
       return;
     }
-    setProdDate(new Date().toISOString().split("T")[0]);
+    setProdDate(localDay());
     setSelectedBrand("ALL");
     setShowNewBrandInput(false);
     setNewBrandName("");

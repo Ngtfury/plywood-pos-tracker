@@ -1,3 +1,4 @@
+import { readPages } from "./pages";
 // ============================================================
 // PRODUCTION DATABASE QUERIES
 // src/lib/db/production.ts
@@ -28,8 +29,7 @@ export async function getProductionEntries(params: {
   if (params.toDate) q = q.lte('production_date', params.toDate);
   if (params.limit) q = q.limit(params.limit);
 
-  const { data, error } = await q;
-  if (error) { console.warn('Error fetching production_entries:', error.message); return []; }
+  const {data}=await readPages(q,params.limit);
 
   return ((data || []) as any[]).map(r => ({
     ...r,

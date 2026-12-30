@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect } from "react";
 import { getTransactions, getCategories, getEntities, Transaction, Category, Entity } from "@/lib/db/queries";
 import { useStore } from "@/store";
@@ -199,7 +200,7 @@ export function Analytics() {
     
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `export_analytics_${new Date().toISOString().split("T")[0]}.csv`);
+    link.setAttribute("download", `export_analytics_${localDay()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

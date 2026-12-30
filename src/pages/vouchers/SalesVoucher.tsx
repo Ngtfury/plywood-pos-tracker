@@ -1,3 +1,5 @@
+import { SalesInvoice } from "./SalesInvoice";
+import { localDay, dayBoundary } from "@/lib/dates";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -21,11 +23,11 @@ import {
   PlusCircle, Trash2, FileText, XCircle, Truck, MapPin, Building2, Printer, ChevronDown, ChevronUp, CheckCircle2, Pencil, AlertTriangle,
 } from "lucide-react";
 import type {
-  Voucher, VoucherLine, BankAccount, BusinessEntity, PartyCreditWarning, VoucherTaxSplit,
+  Voucher, VoucherEInvoiceInfo, VoucherLine, BankAccount, BusinessEntity, PartyCreditWarning, VoucherTaxSplit,
   Product, ProductVariant, UnitOfMeasurement, StockBalance, StockMovement,
 } from "@/lib/db/erp";
 import {
-  sqftToSqm, formatVoucherReference, numberToIndianWords,
+  formatVoucherReference, numberToIndianWords,
   GST_STATES, getStateFromGstin, parseVoucherReference,
   getHsnCodeForProduct, getSqftPerSheet,
 } from "@/lib/db/erp";
@@ -39,6 +41,9 @@ import { printCurrentModalDocument } from "@/lib/print";
 import type { Entity } from "@/lib/db/queries";
 
 interface SalesFormLine {
+  hsn?: string;
+  spec?: string;
+  altSqm?: string;
   id: string;
   product_id: string;
   variant_id: string;
@@ -113,7 +118,7 @@ export function SalesVoucher() {
   const [bizEntityId, setBizEntityId] = useState<string>("");
   const [customerId, setCustomerId] = useState<string>("");
   const [voucherNumber, setVoucherNumber] = useState<string>("");
-  const [voucherDate, setVoucherDate] = useState<string>(new Date().toISOString().split("T")[0]);
+  const [voucherDate, setVoucherDate] = useState<string>(localDay());
   const [paymentMethod, setPaymentMethod] = useState<string>("cash");
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>("");
   const [finalAmount, setFinalAmount] = useState<string>("");
@@ -158,7 +163,8 @@ export function SalesVoucher() {
   const [invoiceCopyType, setInvoiceCopyType] = useState<string>("Original for Recipient");
   const [partyWarning, setPartyWarning] = useState<PartyCreditWarning | null>(null);
 
-  // Optional e-Invoice / IndoBill metadata
+  // Optional e-Invoice metadata
+  const [invoiceDetails, setInvoiceDetails] = useState<VoucherEInvoiceInfo>({});
   const [irnNo, setIrnNo] = useState("");
   const [ackNo, setAckNo] = useState("");
   const [ackDate, setAckDate] = useState("");
@@ -182,8 +188,8 @@ export function SalesVoucher() {
         getStockMovements({
           businessEntityId: selectedBusinessEntityId ?? undefined,
           movementType: "sale",
-          fromDate: fromDate ? `${fromDate}T00:00:00Z` : undefined,
-          toDate: toDate ? `${toDate}T23:59:59Z` : undefined,
+          fromDate: dayBoundary(fromDate),
+          toDate: dayBoundary(toDate,true),
           limit: 500,
         }),
       ]);
@@ -201,6 +207,7 @@ export function SalesVoucher() {
     setEditingVoucherId(null);
     setSaleType("normal");
     setTargetEntityId("");
+    setInvoiceDetails({});
     setIrnNo("");
     setAckNo("");
     setAckDate("");
@@ -242,7 +249,7 @@ export function SalesVoucher() {
     setShippingState("");
     setShippingStateCode("");
 
-    setVoucherDate(new Date().toISOString().split("T")[0]);
+    setVoucherDate(localDay());
     setSalesLines([emptySalesLine()]);
 
     // Inspect last saved invoice to generate next sequence safely without mutating DB
@@ -270,9 +277,6 @@ export function SalesVoucher() {
     const sellerSt = getStateFromGstin(currentBiz?.gstin) || { code: "32", name: "Kerala" };
     setPlaceOfSupplyCode(sellerSt.code);
 
-    if (banks.length > 0) {
-      setSelectedBankAccountId(banks[0].id);
-    }
     setVoucherNumber(num);
   };
 
@@ -285,11 +289,7 @@ export function SalesVoucher() {
     ]);
     setBankAccounts(banks);
     setStockBalances(sbList);
-    if (banks.length > 0) {
-      setSelectedBankAccountId(banks[0].id);
-    } else {
-      setSelectedBankAccountId("");
-    }
+    setSelectedBankAccountId("");
     setVoucherNumber(nextNum);
 
     const currentBiz = bizEntities.find((b) => b.id === newId);
@@ -362,10 +362,11 @@ export function SalesVoucher() {
         const updated = { ...l, ...updates };
         const prod = products.find((p) => p.id === updated.product_id);
         const variant = variants.find((v) => v.id === updated.variant_id);
+        if (updates.variant_id !== undefined || updates.quantity !== undefined) updated.altSqm = "";
         if (prod?.category === "plywood" && variant?.size) {
           const sqftPerSheet = variant.sqft_per_sheet || getSqftPerSheet(variant.size);
           updated.quantity_sqft = Math.round((updated.quantity || 0) * sqftPerSheet * 100) / 100;
-        } else if (!prod || prod.category !== "plywood") {
+        } else {
           updated.quantity_sqft = 0;
         }
         updated.line_total = Math.round((Number(updated.quantity) || 0) * (Number(updated.rate) || 0) * 100) / 100;
@@ -460,11 +461,13 @@ export function SalesVoucher() {
 
   // ---- Save ----
   const handleSave = async (andPrint: boolean = false) => {
+    if (paidAmount > 0 && ["bank","upi","cheque"].includes(paymentMethod) && (!selectedBankAccountId || selectedBankAccountId==="none")) return alert("Select the receiving bank account.");
     if (!bizEntityId) return alert("Please select a business entity.");
     if (saleType === "normal" && !customerId) return alert("Please select a customer.");
     if (saleType === "local" && !targetEntityId && !customerId) {
       return alert("Please select the receiving own company / phase or customer.");
     }
+    if (salesLines.some(l => l.product_id && l.altSqm && !(Number(l.altSqm) >= 0))) return alert("Enter a valid alternate quantity in square metres.");
     if (enteredAmount <= 0) return alert(hasStockLines ? "Please enter Quantity and Rate for your selected item(s)." : "Please enter a valid Final Amount greater than zero.");
 
     if (hasStockLines) {
@@ -480,13 +483,17 @@ export function SalesVoucher() {
         return alert("Please select a size / thickness variant for plywood products so stock deducts from the exact variant.");
       }
       // Check available stock cleanly before hitting DB (only for new lines or when qty increased)
+      const requested = new Map<string,number>();
       for (const l of salesLines) {
         if (!l.product_id) continue;
         const prod = products.find((p) => p.id === l.product_id);
         const st = getStockForSalesLine(prod, l.variant_id);
-        if (!editingVoucherId && l.quantity > st.current + 0.0001) {
+        const key = l.product_id+":"+l.variant_id;
+        const qty = (requested.get(key) ?? 0) + Number(l.quantity);
+        requested.set(key, qty);
+        if (qty > st.current + 0.0001) {
           return alert(
-            `Insufficient stock for ${prod?.name || "selected item"}!\nAvailable: ${st.current.toLocaleString()} ${st.unit}, Requested: ${l.quantity.toLocaleString()} ${st.unit}.\n\nPlease reduce quantity or add stock in Purchase / Production first.`
+            `Insufficient stock for ${prod?.name || "selected item"}!\nAvailable: ${st.current.toLocaleString()} ${st.unit}, Requested: ${qty.toLocaleString()} ${st.unit}.\n\nPlease reduce quantity or add stock in Purchase / Production first.`
           );
         }
       }
@@ -505,11 +512,14 @@ export function SalesVoucher() {
     setSaving(true);
     try {
       const activeStockLines = salesLines.filter((l) => Boolean(l.product_id));
+      let taxableSoFar = 0, allocatedTax = 0;
       const voucherLines: Omit<VoucherLine, "id" | "voucher_id">[] =
         activeStockLines.length > 0
           ? activeStockLines.map((l, idx) => {
-              const lineTax =
-                subtotal > 0 ? Math.round(((l.line_total / subtotal) * taxTotal) * 100) / 100 : 0;
+              taxableSoFar += l.line_total;
+              const taxThroughLine = Math.round(taxableSoFar / subtotal * taxTotal * 100);
+              const lineTax = (taxThroughLine - allocatedTax) / 100;
+              allocatedTax = taxThroughLine;
               return {
                 line_no: idx + 1,
                 product_id: l.product_id,
@@ -542,7 +552,7 @@ export function SalesVoucher() {
                 rate: subtotal,
                 tax_percent: avgTaxRate,
                 tax_amount: taxTotal,
-                line_total: grandTotal,
+                line_total: exactGrandTotal,
                 debit_account_id: null,
                 credit_account_id: null,
               },
@@ -563,6 +573,8 @@ export function SalesVoucher() {
           buyerOrderDate: buyerOrderDate || undefined,
         },
         eInvoice: {
+          ...invoiceDetails,
+          items: activeStockLines.map(({ hsn, altSqm, spec }) => ({ hsn, altSqm, spec })),
           irn: irnNo.trim() || undefined,
           ackNo: ackNo.trim() || undefined,
           ackDate: ackDate || undefined,
@@ -588,7 +600,7 @@ export function SalesVoucher() {
         business_entity_id: bizEntityId,
         voucher_type: "sales" as const,
         voucher_number: voucherNumber,
-        voucher_date: voucherDate,
+        voucher_date: voucherDate+"T12:00:00Z",
         party_entity_id: customerId || null,
         subtotal,
         tax_amount: taxTotal,
@@ -644,19 +656,33 @@ export function SalesVoucher() {
       setProducts(prods);
       setVariants(vars);
       setUnits(uList.filter((u) => u.is_active !== false));
-      setStockBalances(sbList);
+      // Reposting first reverses the original sale, so include its quantities in available stock.
+      setStockBalances(sbList.map(b=>{
+        const restored = full.lines?.filter(l=>l.product_id===b.product_id && (l.variant_id||null)===(b.variant_id||null)).reduce((sum,l)=>sum+Number(l.quantity),0) || 0;
+        const field = b.product_category==="plywood"?"qty_sheets":b.product_category?.includes("veneer")?"qty_pieces":"qty_other";
+        return {...b,[field]:Number(b[field])+restored};
+      }));
 
       setEditingVoucherId(full.id);
       setBizEntityId(full.business_entity_id);
       setCustomerId(full.party_entity_id || "");
       setVoucherNumber(full.voucher_number);
-      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+      setVoucherDate(full.voucher_date ? full.voucher_date.split("T")[0] : localDay());
       setPaymentMethod(full.payment_method || "cash");
       setSelectedBankAccountId(full.bank_account_id || "");
       setNarration(full.narration || "");
-      setPaidAmount(Number(full.paid_amount) || 0);
+      setPaidAmount(Number(full.upfront_amount ?? full.paid_amount) || 0);
 
       const meta = parseVoucherReference(full.reference);
+      setSaleType(meta.saleType ?? "normal");
+      setTargetEntityId(meta.targetEntityId ?? "");
+      setInvoiceDetails(meta.eInvoice ?? {});
+      setIrnNo(meta.eInvoice?.irn ?? "");
+      setAckNo(meta.eInvoice?.ackNo ?? "");
+      setAckDate(meta.eInvoice?.ackDate ?? "");
+      setTermsOfDelivery(meta.eInvoice?.termsOfDelivery ?? "EX=FACTORY");
+      setHsnCode(meta.eInvoice?.hsnCode ?? "44129990");
+      setPlaceOfSupplyCode(meta.taxSplit?.placeOfSupplyCode ?? "32");
       setCustomReference(meta.customRef || "");
       setAutoRoundOff(meta.roundOff != null);
       if (meta.transport) {
@@ -708,6 +734,9 @@ export function SalesVoucher() {
       const hydratedLines: SalesFormLine[] = (full.lines || [])
         .filter((l) => Boolean(l.product_id))
         .map((l, idx) => ({
+          hsn: meta.eInvoice?.items?.[l.line_no - 1]?.hsn,
+          spec: meta.eInvoice?.items?.[l.line_no - 1]?.spec,
+          altSqm: meta.eInvoice?.items?.[l.line_no - 1]?.altSqm,
           id: l.id || `sl_${Date.now()}_${idx}`,
           product_id: l.product_id || "",
           variant_id: l.variant_id || "",
@@ -754,10 +783,12 @@ export function SalesVoucher() {
   };
 
   const handleOpenPrint = async (voucherId: string) => {
+    setPrintVoucher(null);
     setLoadingPrint(true);
     setPrintModalOpen(true);
     try {
       const v = await getVoucherWithLines(voucherId);
+      if (!v) throw new Error("Voucher unavailable");
       setPrintVoucher(v);
     } catch (err) {
       console.error("Failed to load voucher for print:", err);
@@ -777,10 +808,9 @@ export function SalesVoucher() {
   const printTaxSplit: VoucherTaxSplit = useMemo(() => {
     if (printVoucher?.tax_split) return printVoucher.tax_split;
     // Fallback: deduce from entity vs consignee
-    const isInter = Boolean(
-      printVoucher?.shipping?.stateCode &&
-      printVoucher.shipping.stateCode !== "32"
-    );
+    const seller=getStateFromGstin(printVoucher?.business_entity_gstin);
+    const destination=getStateFromGstin(printVoucher?.shipping?.stateCode || printVoucher?.party_entity_gstin);
+    const isInter=Boolean(seller && destination && seller.code!==destination.code);
     const rate = printVoucher && printVoucher.subtotal > 0
       ? Math.round((printVoucher.tax_amount / printVoucher.subtotal) * 100)
       : 18;
@@ -795,10 +825,10 @@ export function SalesVoucher() {
         sgstAmount: 0,
         igstPercent: rate,
         igstAmount: taxAmt,
-        sellerStateCode: "32",
-        sellerStateName: "Kerala",
-        placeOfSupplyCode: printVoucher?.shipping?.stateCode || "23",
-        placeOfSupplyName: printVoucher?.shipping?.state || "Madhya Pradesh",
+        sellerStateCode: seller?.code || "—",
+        sellerStateName: seller?.name || "—",
+        placeOfSupplyCode: destination?.code || "—",
+        placeOfSupplyName: printVoucher?.shipping?.state || destination?.name || "—",
       };
     } else {
       const halfRate = Math.round((rate / 2) * 10) / 10;
@@ -812,10 +842,10 @@ export function SalesVoucher() {
         sgstAmount: Math.round((taxAmt - cgst) * 100) / 100,
         igstPercent: 0,
         igstAmount: 0,
-        sellerStateCode: "32",
-        sellerStateName: "Kerala",
-        placeOfSupplyCode: "32",
-        placeOfSupplyName: "Kerala",
+        sellerStateCode: seller?.code || "—",
+        sellerStateName: seller?.name || "—",
+        placeOfSupplyCode: destination?.code || seller?.code || "—",
+        placeOfSupplyName: destination?.name || seller?.name || "—",
       };
     }
   }, [printVoucher]);
@@ -1319,6 +1349,44 @@ export function SalesVoucher() {
               </div>
             )}
 
+            <details className="rounded-lg border p-3">
+              <summary className="cursor-pointer text-sm font-medium">Invoice details, e-Invoice QR and bank information</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-3 text-xs">
+                <label className="sm:col-span-3">IRN<Input value={irnNo} onChange={e=>setIrnNo(e.target.value)} /></label>
+                <label>Ack No.<Input value={ackNo} onChange={e=>setAckNo(e.target.value)} /></label>
+                <label>Ack Date<Input type="date" value={ackDate} onChange={e=>setAckDate(e.target.value)} /></label>
+                <label>Terms of Delivery<Input value={termsOfDelivery} onChange={e=>setTermsOfDelivery(e.target.value)} /></label>
+                <label>Default HSN/SAC<Input value={hsnCode} onChange={e=>setHsnCode(e.target.value)} /></label>
+                <label>Reverse Charge
+                  <select className="block w-full h-9 rounded border bg-background" value={invoiceDetails.reverseCharge || "N"}
+                    onChange={e=>setInvoiceDetails({...invoiceDetails,reverseCharge:e.target.value})}>
+                    <option value="N">No</option><option value="Y">Yes</option>
+                  </select>
+                </label>
+                {([["cin","CIN"],["companyPan","PAN (defaults to GSTIN)"],["billMobile","Billing mobile"],
+                  ["billPin","Billing pincode"],["billStateCode","Billing state code"],["shipMobile","Shipping mobile"],
+                  ["shipPin","Shipping pincode"],["holder","A/c holder's name"],["swift","SWIFT code"]] as const).map(([key,label]) =>
+                  <label key={key}>{label}<Input value={invoiceDetails[key] ?? ""}
+                    onChange={e=>setInvoiceDetails({...invoiceDetails,[key]:e.target.value})}/></label>)}
+                <label className="sm:col-span-2">Issued QR image (PNG or JPEG, up to 150 KB)
+                  <Input type="file" accept="image/png,image/jpeg" onChange={e=>{
+                    const file=e.target.files?.[0];
+                    e.target.value="";
+                    if(!file)return;
+                    if(file.size>150*1024 || !["image/png","image/jpeg"].includes(file.type)) return alert("Choose a PNG or JPEG up to 150 KB.");
+                    const reader=new FileReader();
+                    reader.onload=()=>setInvoiceDetails(prev=>({...prev,qrImage:String(reader.result)}));
+                    reader.onerror=()=>alert("Could not load QR image.");
+                    reader.readAsDataURL(file);
+                  }}/>
+                </label>
+                {invoiceDetails.qrImage && <div className="flex items-center gap-2">
+                  <img width="64" src={invoiceDetails.qrImage} alt="Invoice QR"/>
+                  <Button type="button" variant="outline" onClick={()=>setInvoiceDetails({...invoiceDetails,qrImage:undefined})}>Remove QR</Button>
+                </div>}
+              </div>
+            </details>
+
             {/* Optional Transport Section */}
             <div className="rounded-lg border bg-card/60 overflow-hidden shadow-xs">
               <button
@@ -1553,7 +1621,7 @@ export function SalesVoucher() {
                   const pVariants = variants.filter((v) => v.product_id === line.product_id);
                   const st = getStockForSalesLine(prod, line.variant_id);
                   const remainingAfter = Math.round((st.current - (Number(line.quantity) || 0)) * 100) / 100;
-                  const insufficient = Boolean(prod && !st.needsVariant && !editingVoucherId && (Number(line.quantity) || 0) > st.current + 0.0001);
+                  const insufficient = Boolean(prod && !st.needsVariant && (Number(line.quantity) || 0) > st.current + 0.0001);
                   return (
                     <div key={line.id} className="p-2.5 rounded-lg border border-border/80 bg-background/80 grid grid-cols-12 gap-2 items-end">
                       <div className={pVariants.length > 0 ? "col-span-12 sm:col-span-3 space-y-1" : "col-span-12 sm:col-span-5 space-y-1"}>
@@ -1566,16 +1634,16 @@ export function SalesVoucher() {
                               return;
                             }
                             const pObj = products.find((p) => p.id === val);
+                            let autoHsn;
                             if (pObj) {
-                              const autoHsn = getHsnCodeForProduct({
+                              autoHsn = getHsnCodeForProduct({
                                 category: pObj.category,
                                 name: pObj.name,
                                 grade: pObj.grade,
                               });
-                              if (autoHsn) setHsnCode(autoHsn);
                             }
                             updateSalesLine(line.id, {
-                              product_id: val,
+                              product_id: val, hsn: autoHsn, spec: "", altSqm: "",
                               variant_id: "",
                               unit: pObj?.unit || "sheets",
                               rate: Number(pObj?.selling_price) || 0,
@@ -1717,6 +1785,16 @@ export function SalesVoucher() {
                         </Button>
                       </div>
 
+                      {prod && (
+                        <div className="col-span-12 grid grid-cols-3 gap-2">
+                          {([["hsn","HSN/SAC"],["altSqm","Alt. quantity (SQM)"],["spec","Size / specification"]] as const).map(([key,label]) =>
+                            <label key={key} className="text-xs">{label}
+                              <Input className="h-8" type={key === "altSqm" ? "number" : "text"} min="0" step="0.001"
+                                placeholder={key === "hsn" ? hsnCode : key === "altSqm" ? "Automatic" : ""}
+                                value={line[key] ?? ""} onChange={e => updateSalesLine(line.id, {[key]: e.target.value})}/>
+                            </label>)}
+                        </div>
+                      )}
                       {prod && (
                         <div className="col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/50 text-[11px]">
                           <span>
@@ -2042,7 +2120,7 @@ export function SalesVoucher() {
             <div className="flex items-center justify-between">
               <DialogTitle className="flex items-center gap-2">
                 <Printer className="h-5 w-5 text-primary" />
-                GST Tax Invoice Preview (IndoBill)
+                GST Tax Invoice Preview
               </DialogTitle>
               <div className="flex items-center gap-2">
                 <Select value={invoiceCopyType} onValueChange={setInvoiceCopyType}>
@@ -2060,7 +2138,7 @@ export function SalesVoucher() {
                   variant="default"
                   size="sm"
                   className="gap-2"
-                  onClick={printCurrentModalDocument}
+                  disabled={loadingPrint || !printVoucher} onClick={printCurrentModalDocument}
                 >
                   <Printer className="h-4 w-4" />
                   Print / Save PDF
@@ -2074,394 +2152,12 @@ export function SalesVoucher() {
               <IosLoadingView text="Loading invoice..." />
             </div>
           ) : (
-            <div id="printable-tax-invoice" className="printable-document bg-white text-black p-6 rounded border font-sans text-xs space-y-3 shadow-sm print:border-none print:shadow-none print:p-2">
-              {(() => {
-                const pvMeta = parseVoucherReference(printVoucher.reference);
-                const sellerGstin = printVoucher.business_entity_gstin || "32AABFI5247A1Z1";
-                const sellerPan = sellerGstin.length >= 12 ? sellerGstin.slice(2, 12) : "AABFI5247A";
-                const hsn = pvMeta.eInvoice?.hsnCode || "44129990";
-                return (
-                  <>
-                    {/* e-Invoice Header Strip (Matches IndoBill PDF) */}
-                    <div className="flex items-start justify-between border-b border-black/40 pb-2 text-[10px]">
-                      <div className="space-y-0.5">
-                        <div><span className="font-semibold">IRN :</span> <span className="font-mono">{pvMeta.eInvoice?.irn || "—"}</span></div>
-                        <div><span className="font-semibold">Ack No. :</span> <span className="font-mono">{pvMeta.eInvoice?.ackNo || "—"}</span></div>
-                        <div><span className="font-semibold">Ack Date :</span> {pvMeta.eInvoice?.ackDate || printVoucher.voucher_date?.split("T")[0]}</div>
-                      </div>
-                      <div className="text-right space-y-1">
-                        <div className="font-bold text-[11px]">e-Invoice</div>
-                        <div className="w-16 h-16 border border-black/60 flex items-center justify-center text-[8px] text-gray-500 ml-auto">
-                          e-Inv QR
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* GSTIN + Copy Label + Centered Company Banner */}
-                    <div className="flex items-center justify-between text-[11px]">
-                      <div className="font-mono font-semibold">GSTIN : {sellerGstin}</div>
-                      <div className="italic font-medium">({invoiceCopyType})</div>
-                    </div>
-                    <div className="text-center pb-1">
-                      <h1 className="text-xl font-bold tracking-wide uppercase">{printVoucher.business_entity_name || "INDO REGAL PLY"}</h1>
-                      <div className="text-[11px] text-gray-700">{printVoucher.business_entity_address || "KEEZHILLAM P.O., ERNAKULAM (DIST)-683541"}</div>
-                      <div className="text-[10px] font-mono">PAN : {sellerPan} • HSN: {hsn} • Terms: {pvMeta.eInvoice?.termsOfDelivery || "EX=FACTORY"}</div>
-                    </div>
-                  </>
-                );
-              })()}
-
-              {/* Seller, Buyer & Invoice Header Info */}
-              <div className="grid grid-cols-2 border border-black/80">
-                {/* Left Side: Seller, Consignee, Buyer */}
-                <div className="border-r border-black/80 divide-y divide-black/80">
-                  {/* Seller Header */}
-                  <div className="p-2 space-y-0.5">
-                    <div className="font-bold text-sm tracking-wide">{printVoucher.business_entity_name || "DELUXE PLY & BOARDS"}</div>
-                    <div className="text-[11px] text-gray-700">{printVoucher.business_entity_address || "Peruvangal Padi, Asamannoor, Metala, Ernakulam, Kerala"}</div>
-                    <div className="text-[11px] font-mono">GSTIN/UIN: {printVoucher.business_entity_gstin || "32AAYFD0732E1ZN"}</div>
-                    <div className="text-[11px]">State Name: {printTaxSplit.sellerStateName || "Kerala"}, Code: {printTaxSplit.sellerStateCode || "32"}</div>
-                  </div>
-
-                  {/* Consignee (Ship to) */}
-                  <div className="p-2 space-y-0.5 bg-gray-50/50">
-                    <div className="font-semibold text-[11px] text-gray-600 uppercase">Consignee (Ship to)</div>
-                    <div className="font-bold">
-                      {printVoucher.shipping && !printVoucher.shipping.sameAsBuyer && printVoucher.shipping.consigneeName
-                        ? printVoucher.shipping.consigneeName
-                        : printVoucher.party_entity_name || "—"}
-                    </div>
-                    <div className="text-[11px]">
-                      {printVoucher.shipping && !printVoucher.shipping.sameAsBuyer && printVoucher.shipping.address
-                        ? printVoucher.shipping.address
-                        : printVoucher.party_entity_address || "Buyer Destination Address"}
-                    </div>
-                    {printVoucher.shipping?.gstin && (
-                      <div className="text-[11px] font-mono">GSTIN/UIN: {printVoucher.shipping.gstin}</div>
-                    )}
-                    {printVoucher.shipping?.state && (
-                      <div className="text-[11px]">
-                        State Name: {printVoucher.shipping.state} {printVoucher.shipping.stateCode ? `, Code : ${printVoucher.shipping.stateCode}` : ""}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Buyer (Bill to) */}
-                  <div className="p-2 space-y-0.5">
-                    <div className="font-semibold text-[11px] text-gray-600 uppercase">Buyer (Bill to)</div>
-                    <div className="font-bold">{printVoucher.party_entity_name || "—"}</div>
-                    <div className="text-[11px]">{printVoucher.party_entity_address || "Customer Billing Address as registered"}</div>
-                    {printVoucher.party_entity_gstin && (
-                      <div className="text-[11px] font-mono">GSTIN/UIN: {printVoucher.party_entity_gstin}</div>
-                    )}
-                    <div className="text-[11px]">State Name: {printTaxSplit.placeOfSupplyName}, Code: {printTaxSplit.placeOfSupplyCode}</div>
-                  </div>
-                </div>
-
-                {/* Right Side: Dispatch, Transport & Reference Info */}
-                <div className="divide-y divide-black/80">
-                  <div className="grid grid-cols-2 divide-x divide-black/80">
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Invoice No.</div>
-                      <div className="font-bold font-mono text-sm">{printVoucher.voucher_number}</div>
-                    </div>
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Dated</div>
-                      <div className="font-bold">{printVoucher.voucher_date?.split("T")[0]}</div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 divide-x divide-black/80">
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">e-Way Bill No.</div>
-                      <div className="font-mono font-semibold">{printVoucher.transport?.ewayBillNo || "—"}</div>
-                    </div>
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Mode/Terms of Payment</div>
-                      <div className="font-medium capitalize">{printVoucher.payment_method || "Cash"}</div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 divide-x divide-black/80">
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Buyer Order No.</div>
-                      <div className="font-mono">{printVoucher.transport?.buyerOrderNo || "—"}</div>
-                    </div>
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Order Dated</div>
-                      <div>{printVoucher.transport?.buyerOrderDate || "—"}</div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 divide-x divide-black/80">
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Dispatched through</div>
-                      <div className="font-semibold uppercase">{printVoucher.transport?.dispatchedThrough || "ROAD"}</div>
-                    </div>
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Destination</div>
-                      <div className="font-semibold uppercase">{printVoucher.transport?.destination || "—"}</div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 divide-x divide-black/80">
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Bill of Lading / LR-RR No.</div>
-                      <div className="font-mono">{printVoucher.transport?.lrNumber || "—"}</div>
-                    </div>
-                    <div className="p-2 space-y-0.5">
-                      <div className="text-[10px] text-gray-500">Motor Vehicle No.</div>
-                      <div className="font-mono font-bold uppercase">{printVoucher.transport?.vehicleNumber || "—"}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Items Table */}
-              <div className="border border-black/80">
-                <table className="w-full text-[11px] border-collapse">
-                  <thead>
-                    <tr className="border-b border-black/80 bg-gray-50">
-                      <th className="p-1.5 border-r border-black/80 w-8 text-center">SI</th>
-                      <th className="p-1.5 border-r border-black/80 text-left">Description of Goods</th>
-                      <th className="p-1.5 border-r border-black/80 w-16 text-center">HSN/SAC</th>
-                      <th className="p-1.5 border-r border-black/80 w-20 text-right">Alt. Qty</th>
-                      <th className="p-1.5 border-r border-black/80 w-24 text-right">Quantity</th>
-                      <th className="p-1.5 border-r border-black/80 w-20 text-right">Rate</th>
-                      <th className="p-1.5 border-r border-black/80 w-16 text-center">per</th>
-                      <th className="p-1.5 text-right w-24">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-200">
-                    {(printVoucher.lines || []).map((line, idx) => {
-                      const rawUnit = (line.unit || "").toUpperCase();
-                      const unitLabel = line.unit === "sqm" ? "SQM" : line.unit === "sqft" ? "SQFT" : rawUnit || "NOS";
-                      const sqmQty = line.quantity_sqft ? sqftToSqm(line.quantity_sqft) : 0;
-                      const lineHsn = getHsnCodeForProduct({
-                        name: line.product_name || line.description,
-                      });
-                      return (
-                        <tr key={line.id}>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{idx + 1}</td>
-                          <td className="p-1.5 border-r border-black/80">
-                            <div className="font-semibold uppercase">{line.description || line.product_name}</div>
-                            <div className="text-[10px] text-gray-500">
-                              {line.variant_size ? `${line.variant_size}` : ""} {line.variant_thickness ? `${line.variant_thickness}mm` : ""}
-                            </div>
-                          </td>
-                          <td className="p-1.5 border-r border-black/80 text-center font-mono">{lineHsn}</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.quantity} {rawUnit || "NOS"}</td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">
-                            {line.unit === "sqm" ? `${sqmQty.toFixed(4)} SQM` : line.quantity_sqft ? `${line.quantity_sqft.toFixed(2)} SQFT` : `${line.quantity} ${rawUnit || "NOS"}`}
-                          </td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{line.rate.toFixed(2)}</td>
-                          <td className="p-1.5 border-r border-black/80 text-center font-semibold">{unitLabel}</td>
-                          <td className="p-1.5 text-right font-mono font-semibold">{(line.line_total - line.tax_amount).toFixed(2)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot>
-                    {/* Subtotal */}
-                    <tr className="border-t border-black/80 font-bold bg-gray-50">
-                      <td colSpan={3} className="p-1.5 text-right border-r border-black/80 uppercase">Subtotal</td>
-                      <td className="p-1.5 text-right border-r border-black/80 font-mono">
-                        {(printVoucher.lines || []).reduce((s, l) => s + (Number(l.quantity) || 0), 0)}{" "}
-                        {(printVoucher.lines || []).length === 1 && printVoucher.lines?.[0]?.unit
-                          ? printVoucher.lines[0].unit.toUpperCase()
-                          : "UNITS"}
-                      </td>
-                      <td colSpan={3} className="p-1.5 border-r border-black/80"></td>
-                      <td className="p-1.5 text-right font-mono">{printVoucher.subtotal.toFixed(2)}</td>
-                    </tr>
-
-                    {/* Tax Split breakdown (matches D74-1.pdf) */}
-                    {printTaxSplit.isInterState ? (
-                      <tr className="border-t border-gray-200">
-                        <td colSpan={7} className="p-1.5 text-right border-r border-black/80 font-medium">
-                          IGST ({printTaxSplit.igstPercent}%)
-                        </td>
-                        <td className="p-1.5 text-right font-mono font-medium">{printTaxSplit.igstAmount.toFixed(2)}</td>
-                      </tr>
-                    ) : (
-                      <>
-                        <tr className="border-t border-gray-200">
-                          <td colSpan={7} className="p-1.5 text-right border-r border-black/80 font-medium">
-                            CGST ({printTaxSplit.cgstPercent}%)
-                          </td>
-                          <td className="p-1.5 text-right font-mono font-medium">{printTaxSplit.cgstAmount.toFixed(2)}</td>
-                        </tr>
-                        <tr className="border-t border-gray-200">
-                          <td colSpan={7} className="p-1.5 text-right border-r border-black/80 font-medium">
-                            SGST ({printTaxSplit.sgstPercent}%)
-                          </td>
-                          <td className="p-1.5 text-right font-mono font-medium">{printTaxSplit.sgstAmount.toFixed(2)}</td>
-                        </tr>
-                      </>
-                    )}
-
-                    {/* Round Off (matches D74-1.pdf: ROUND OFF 0.35) */}
-                    {printRoundOff !== 0 && (
-                      <tr className="border-t border-gray-200">
-                        <td colSpan={7} className="p-1.5 text-right border-r border-black/80 font-medium">
-                          ROUND OFF
-                        </td>
-                        <td className="p-1.5 text-right font-mono font-medium">
-                          {printRoundOff > 0 ? `+${printRoundOff.toFixed(2)}` : printRoundOff.toFixed(2)}
-                        </td>
-                      </tr>
-                    )}
-
-                    {/* Total Grand */}
-                    <tr className="border-t border-black/80 font-bold text-xs bg-gray-100">
-                      <td colSpan={7} className="p-2 text-right border-r border-black/80 uppercase tracking-wide">Total</td>
-                      <td className="p-2 text-right font-mono text-sm">{printVoucher.total_amount.toFixed(2)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              {/* Amount Chargeable in Words */}
-              <div className="border border-black/80 p-2 space-y-0.5">
-                <div className="text-[10px] text-gray-500 uppercase">Amount Chargeable (in words)</div>
-                <div className="font-bold text-[11px] tracking-wide">{numberToIndianWords(printVoucher.total_amount)}</div>
-              </div>
-
-              {/* HSN/SAC Tax Breakdown Table (Exact match to D74-1.pdf bottom table) */}
-              <div className="border border-black/80">
-                <table className="w-full text-[11px] border-collapse">
-                  <thead>
-                    <tr className="border-b border-black/80 bg-gray-50 text-center">
-                      <th rowSpan={2} className="p-1.5 border-r border-black/80">HSN/SAC</th>
-                      <th rowSpan={2} className="p-1.5 border-r border-black/80 text-right">Taxable Value</th>
-                      {printTaxSplit.isInterState ? (
-                        <th colSpan={2} className="p-1 border-r border-black/80">Integrated Tax</th>
-                      ) : (
-                        <>
-                          <th colSpan={2} className="p-1 border-r border-black/80">Central Tax</th>
-                          <th colSpan={2} className="p-1 border-r border-black/80">State Tax</th>
-                        </>
-                      )}
-                      <th rowSpan={2} className="p-1.5 text-right">Total Tax Amount</th>
-                    </tr>
-                    <tr className="border-b border-black/80 bg-gray-50 text-[10px]">
-                      {printTaxSplit.isInterState ? (
-                        <>
-                          <th className="p-1 border-r border-black/80 w-16">Rate</th>
-                          <th className="p-1 border-r border-black/80 w-24 text-right">Amount</th>
-                        </>
-                      ) : (
-                        <>
-                          <th className="p-1 border-r border-black/80 w-14">Rate</th>
-                          <th className="p-1 border-r border-black/80 w-20 text-right">Amount</th>
-                          <th className="p-1 border-r border-black/80 w-14">Rate</th>
-                          <th className="p-1 border-r border-black/80 w-20 text-right">Amount</th>
-                        </>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(() => {
-                      const hsnGroups = new Map<string, { taxable: number; tax: number; rate: number }>();
-                      for (const line of printVoucher.lines || []) {
-                        const code = getHsnCodeForProduct({
-                          name: line.product_name || line.description,
-                        });
-                        const taxable = Math.max(0, Number(line.line_total || 0) - Number(line.tax_amount || 0));
-                        const tax = Number(line.tax_amount || 0);
-                        const existing = hsnGroups.get(code) || { taxable: 0, tax: 0, rate: Number(line.tax_percent || 18) };
-                        hsnGroups.set(code, {
-                          taxable: existing.taxable + taxable,
-                          tax: existing.tax + tax,
-                          rate: Number(line.tax_percent || existing.rate),
-                        });
-                      }
-                      const rows = Array.from(hsnGroups.entries());
-                      if (rows.length === 0) {
-                        rows.push(["44129990", { taxable: printVoucher.subtotal, tax: printVoucher.tax_amount, rate: printTaxSplit.taxPercent }]);
-                      }
-                      return rows.map(([code, grp]) => {
-                        const halfRate = Math.round((grp.rate / 2) * 10) / 10;
-                        const cgst = Math.round((grp.tax / 2) * 100) / 100;
-                        const sgst = Math.round((grp.tax - cgst) * 100) / 100;
-                        return (
-                          <tr key={code}>
-                            <td className="p-1.5 border-r border-black/80 text-center font-mono">{code}</td>
-                            <td className="p-1.5 border-r border-black/80 text-right font-mono">{grp.taxable.toFixed(2)}</td>
-                            {printTaxSplit.isInterState ? (
-                              <>
-                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{grp.rate}%</td>
-                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{grp.tax.toFixed(2)}</td>
-                              </>
-                            ) : (
-                              <>
-                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{halfRate}%</td>
-                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{cgst.toFixed(2)}</td>
-                                <td className="p-1.5 border-r border-black/80 text-center font-mono">{halfRate}%</td>
-                                <td className="p-1.5 border-r border-black/80 text-right font-mono">{sgst.toFixed(2)}</td>
-                              </>
-                            )}
-                            <td className="p-1.5 text-right font-mono font-bold">{grp.tax.toFixed(2)}</td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                    <tr className="border-t border-black/80 bg-gray-50 font-bold">
-                      <td className="p-1.5 border-r border-black/80 text-center uppercase">Total</td>
-                      <td className="p-1.5 border-r border-black/80 text-right font-mono">{printVoucher.subtotal.toFixed(2)}</td>
-                      {printTaxSplit.isInterState ? (
-                        <>
-                          <td className="p-1.5 border-r border-black/80 text-center"></td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.igstAmount.toFixed(2)}</td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="p-1.5 border-r border-black/80 text-center"></td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.cgstAmount.toFixed(2)}</td>
-                          <td className="p-1.5 border-r border-black/80 text-center"></td>
-                          <td className="p-1.5 border-r border-black/80 text-right font-mono">{printTaxSplit.sgstAmount.toFixed(2)}</td>
-                        </>
-                      )}
-                      <td className="p-1.5 text-right font-mono font-bold">{printVoucher.tax_amount.toFixed(2)}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Tax Amount in Words (Exact match to D74-1.pdf) */}
-              <div className="border border-black/80 p-2 space-y-0.5">
-                <div className="text-[10px] text-gray-500 uppercase">Tax Amount (in words)</div>
-                <div className="font-bold text-[11px] tracking-wide">{numberToIndianWords(printVoucher.tax_amount)}</div>
-              </div>
-
-              {/* Bank Details & Signature Section */}
-              <div className="grid grid-cols-2 border border-black/80 divide-x divide-black/80">
-                <div className="p-3 space-y-1">
-                  <div className="font-bold text-[11px] uppercase tracking-wide">Company's Bank Details</div>
-                  <div className="text-[11px]">A/c Holder's Name: <span className="font-semibold">{printVoucher.business_entity_name || "DELUXE PLY & BOARDS"}</span></div>
-                  <div className="text-[11px]">Bank Name: <span className="font-semibold">{printVoucher.bank_name || "INDIAN OVERSEAS BANK"}</span></div>
-                  <div className="text-[11px]">A/c No.: <span className="font-mono font-semibold">{printVoucher.account_no || "006902000001966"}</span></div>
-                  <div className="text-[11px]">Branch & IFS Code: <span className="font-mono font-semibold">{printVoucher.bank_branch || "PERUMBAVOOR"} & {printVoucher.bank_ifsc || "IOBA0000069"}</span></div>
-                </div>
-
-                <div className="p-3 flex flex-col justify-between text-right">
-                  <div className="text-[11px] font-semibold">for {printVoucher.business_entity_name || "DELUXE PLY & BOARDS"}</div>
-                  <div className="pt-10">
-                    <div className="border-t border-black/40 inline-block pt-1 text-[10px] text-gray-600">Authorised Signatory</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Footer Note */}
-              <div className="text-center text-[10px] text-gray-500 italic pt-1">
-                SUBJECT TO LOCAL JURISDICTION • This is a Computer Generated Invoice
-              </div>
-            </div>
+            <SalesInvoice voucher={printVoucher} split={printTaxSplit} copy={invoiceCopyType} roundOff={printRoundOff} />
           )}
 
           <DialogFooter className="mt-4 print:hidden">
             <Button variant="outline" onClick={() => setPrintModalOpen(false)}>Close</Button>
-            <Button onClick={() => window.print()} className="gap-2">
+            <Button disabled={loadingPrint || !printVoucher} onClick={printCurrentModalDocument} className="gap-2">
               <Printer className="h-4 w-4" />
               Print Invoice
             </Button>
@@ -2494,7 +2190,7 @@ export function SalesVoucher() {
             {/* Report Header */}
             <div className="text-center border-b pb-3 space-y-1">
               <h1 className="text-base font-bold tracking-wider uppercase">
-                {selectedBiz?.name || "DELUXE PLY & BOARDS"}
+                {(selectedBusinessEntityId ? vouchers[0]?.business_entity_name : "All companies") || "—"}
               </h1>
               <div className="text-xs text-gray-600 font-semibold uppercase tracking-wider">
                 Sales Voucher Register Report
@@ -2551,7 +2247,7 @@ export function SalesVoucher() {
                       <td className="p-1 border-r border-black/80 text-center font-mono">{i + 1}</td>
                       <td className="p-1 border-r border-black/80 font-mono font-semibold">{v.voucher_number}</td>
                       <td className="p-1 border-r border-black/80 text-center font-mono">{v.voucher_date?.split("T")[0]}</td>
-                      <td className="p-1 border-r border-black/80 font-medium">{v.party_entity_name || "—"}</td>
+                      <td className="p-1 border-r border-black/80 font-medium">{parseVoucherReference(v.reference).targetEntityName || v.party_entity_name || "—"}</td>
                       <td className="p-1 border-r border-black/80 text-[9px] font-mono">
                         {v.transport?.vehicleNumber ? `${v.transport.vehicleNumber}${v.transport.destination ? ` → ${v.transport.destination}` : ""}` : "—"}
                       </td>

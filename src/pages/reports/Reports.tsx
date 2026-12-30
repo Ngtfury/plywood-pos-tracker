@@ -1,3 +1,4 @@
+import { localDay, dayBoundary } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useStore } from "@/store";
@@ -75,9 +76,9 @@ export function Reports() {
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date();
     d.setDate(1); // 1st of current month
-    return d.toISOString().split("T")[0];
+    return localDay(d);
   });
-  const [toDate, setToDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [toDate, setToDate] = useState(() => localDay());
 
   // Daybook & Party Account filters
   const [daybookTypeFilter, setDaybookTypeFilter] = useState<string>("ALL");
@@ -106,41 +107,42 @@ export function Reports() {
       getStockBalances(selectedEntityId || undefined),
       getProductionEntries({
         businessEntityId: selectedEntityId || undefined,
-        fromDate: fromDate + "T00:00:00Z",
-        toDate: toDate + "T23:59:59Z",
+        fromDate: dayBoundary(fromDate),
+        toDate: dayBoundary(toDate,true),
       }),
       getVouchers({
         businessEntityId: selectedEntityId || undefined,
-        fromDate: fromDate + "T00:00:00Z",
-        toDate: toDate + "T23:59:59Z",
+        fromDate: dayBoundary(fromDate),
+        toDate: dayBoundary(toDate,true),
       }),
       getSalaryRecords({
         businessEntityId: selectedEntityId || undefined,
       }),
       getPnlSummary({
         businessEntityId: selectedEntityId || undefined,
-        fromDate: fromDate + "T00:00:00Z",
-        toDate: toDate + "T23:59:59Z",
+        fromDate: dayBoundary(fromDate),
+        toDate: dayBoundary(toDate,true),
       }),
       getJournalEntries({
         businessEntityId: selectedEntityId || undefined,
-        fromDate: fromDate + "T00:00:00Z",
-        toDate: toDate + "T23:59:59Z",
+        fromDate: dayBoundary(fromDate),
+        toDate: dayBoundary(toDate,true),
         status: "posted",
       }),
       getTransactions(),
-      getEntityCreditLedgers("ALL"),
+      getEntityCreditLedgers("ALL",selectedEntityId),
     ])
       .then(([sb, pr, vch, sal, pnlRes, jrns, txns, pLedgers]) => {
         setStockBalances(sb);
         setProductionRuns(pr);
         setVouchers(vch);
-        setSalaryRecords(sal);
+        setSalaryRecords(sal.filter(s=>(!fromDate || localDay(s.voucher_date)>=fromDate) && (!toDate || localDay(s.voucher_date)<=toDate)));
         setPnl(pnlRes);
-        setJournals(jrns);
+        const generated = new Set([...vch.map(v=>v.journal_entry_id), ...sal.map(s=>s.booking_journal_id)]);
+        setJournals(jrns.filter(j=>!generated.has(j.id) && !sal.some(s=>s.id===j.reference)));
         setQuickTxns(
           txns.filter((t) => {
-            const d = (t.date || "").slice(0, 10);
+            const d = localDay(t.date);
             if (fromDate && d < fromDate) return false;
             if (toDate && d > toDate) return false;
             if (selectedEntityId && t.business_entity_id && t.business_entity_id !== selectedEntityId) return false;
@@ -152,7 +154,7 @@ export function Reports() {
           setSelectedPartyLedgerId(pLedgers[0].entity.id);
         }
       })
-      .catch(console.error)
+      .catch(err=>alert("Could not load reports. Figures may be out of date. "+err.message))
       .finally(() => setLoading(false));
   };
 
@@ -161,15 +163,16 @@ export function Reports() {
   // Export CSV Helper
   const handleExportCsv = (title: string, headers: string[], rows: (string | number)[][]) => {
     const csvContent =
-      "data:text/csv;charset=utf-8," +
+      "\uFEFF" +
       [headers.join(","), ...rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const encodedUri = URL.createObjectURL(new Blob([csvContent],{type:"text/csv;charset=utf-8"}));
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `${title.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.csv`);
+    link.setAttribute("download", `${title.toLowerCase().replace(/\s+/g, "_")}_${localDay()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(()=>URL.revokeObjectURL(encodedUri),1000);
   };
 
   const grossProfitMargin = useMemo(() => {
@@ -264,7 +267,7 @@ export function Reports() {
     }
 
     for (const s of salaryRecords) {
-      const sDate = (s.voucher_date || "").slice(0, 10);
+      const sDate = localDay(s.voucher_date);
       if ((fromDate && sDate < fromDate) || (toDate && sDate > toDate)) continue;
       rows.push({
         id: `db_s_${s.id}`,
@@ -430,7 +433,7 @@ export function Reports() {
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  const today = new Date().toISOString().split("T")[0];
+                  const today = localDay();
                   setFromDate(today);
                   setToDate(today);
                 }}
@@ -473,7 +476,7 @@ export function Reports() {
             </div>
           </div>
 
-          <Card>
+          <Card className="print-report">
             <CardHeader className="py-3 px-4 border-b flex flex-row items-center justify-between">
               <div>
                 <CardTitle className="text-base">Daybook — All Vouchers &amp; Transactions ({fromDate} to {toDate})</CardTitle>
@@ -678,18 +681,18 @@ export function Reports() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-emerald-400">₹{pnl.totalSales.toLocaleString()}</div>
-                <p className="text-xs text-muted-foreground mt-1">Invoiced sales during selected timeframe</p>
+                <p className="text-xs text-muted-foreground mt-1">Sales before tax and other recorded income</p>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-sm font-medium text-muted-foreground">COGS (Raw Materials)</CardTitle>
-                <span className="text-xs text-rose-400 font-bold">-Purchases</span>
+                <CardTitle className="text-sm font-medium text-muted-foreground">Cost of Goods Sold</CardTitle>
+                <span className="text-xs text-rose-400 font-bold">-Cost</span>
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-rose-400">₹{pnl.totalPurchase.toLocaleString()}</div>
-                <p className="text-xs text-muted-foreground mt-1">Timber, veneer &amp; resin purchase invoices</p>
+                <p className="text-xs text-muted-foreground mt-1">Recorded cost of sold stock and direct purchases</p>
               </CardContent>
             </Card>
 
@@ -702,7 +705,7 @@ export function Reports() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-blue-400">₹{pnl.grossProfit.toLocaleString()}</div>
-                <p className="text-xs text-muted-foreground mt-1">Sales minus raw material purchases</p>
+                <p className="text-xs text-muted-foreground mt-1">Income less cost of goods sold</p>
               </CardContent>
             </Card>
 
@@ -738,7 +741,7 @@ export function Reports() {
                     ["Particulars", "Amount (₹)"],
                     [
                       ["Sales Revenue (A)", pnl.totalSales],
-                      ["Cost of Goods Sold / Purchases (B)", pnl.totalPurchase],
+                      ["Cost of Goods Sold (B)", pnl.totalPurchase],
                       ["Gross Profit (A - B)", pnl.grossProfit],
                       ["Gross Profit Margin %", `${grossProfitMargin}%`],
                       ["Operating Overheads & Salaries (C)", pnl.totalExpenses],

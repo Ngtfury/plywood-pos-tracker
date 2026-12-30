@@ -1,3 +1,4 @@
+import { readPages } from "./pages";
 import { getSupabase } from '../supabase';
 import { recordAuditLog } from './audit';
 import { parseTdsJournalTag } from './erp';
@@ -58,6 +59,7 @@ export interface Transaction {
 }
 
 export interface CreditPayment {
+  business_entity_id?: string | null;
   id: string;
   transaction_id: string | null;
   entity_id: string;
@@ -171,12 +173,8 @@ export async function updateCategory(id: string, data: Partial<Category>, oldDat
 
 export async function getEntities(): Promise<Entity[]> {
   const supabase = getSupabase();
-  const { data, error } = await supabase.from('entities').select('*').order('name', { ascending: true });
-  if (error) {
-    console.warn('Error fetching entities from Supabase:', error.message);
-    return [];
-  }
-  return data || [];
+  const {data}=await readPages(supabase.from('entities').select('*').order('name'));
+  return data;
 }
 
 export async function addEntity(data: Partial<Entity>): Promise<string> {
@@ -242,15 +240,7 @@ export async function updateEntity(id: string, data: Partial<Entity>, oldData?: 
 
 export async function getTransactions(): Promise<Transaction[]> {
   const supabase = getSupabase();
-  const { data: txns, error } = await supabase
-    .from('transactions')
-    .select('*')
-    .order('date', { ascending: false });
-
-  if (error) {
-    console.warn('Error fetching transactions from Supabase:', error.message);
-    return [];
-  }
+  const {data:txns}=await readPages(supabase.from('transactions').select('*').order('date',{ascending:false}));
 
   if (!txns || txns.length === 0) return [];
 
@@ -634,16 +624,12 @@ export async function getCreditPayments(entityId?: string): Promise<CreditPaymen
   if (entityId) {
     query = query.eq('entity_id', entityId);
   }
-  const { data, error } = await query;
-  if (error) {
-    console.warn('Error fetching credit payments:', error.message);
-    return [];
-  }
+  const {data}=await readPages(query);
   if (!data || data.length === 0) return [];
 
   const [ents, txnsRes] = await Promise.all([
     getEntities(),
-    supabase.from('transactions').select('id, reference, notes, custom_data'),
+    readPages(supabase.from('transactions').select('id, reference, notes, custom_data')),
   ]);
   const txnMap = new Map<string, any>();
   for (const t of (txnsRes.data || []) as any[]) txnMap.set(t.id, t);
@@ -677,201 +663,14 @@ export async function recordCreditPayment(params: {
   payment_date?: string;
   notes?: string;
   bill_number?: string | null;
-  skip_cash_txn?: boolean;
+  business_entity_id?: string | null;
 }): Promise<void> {
-  const supabase = getSupabase();
-  const paymentAmount = Number(params.amount);
-  if (paymentAmount <= 0) return;
-
-  const paymentDate = params.payment_date || new Date().toISOString();
-  const paymentYearMonth = paymentDate.slice(0, 7);
-  const paymentId = `cp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-
-  // 1. Fetch matching open transactions for this entity (excluding settlement rows)
-  const { data: rawTxns } = await supabase
-    .from('transactions')
-    .select('*')
-    .eq('entity_id', params.entity_id)
-    .eq('type', params.payment_type)
-    .order('date', { ascending: true });
-
-  const openTxns = (rawTxns || [])
-    .filter(t => {
-      if (t.custom_data?.is_credit_settlement) return false;
-      const total = t.total_amount != null ? Number(t.total_amount) : Number(t.amount);
-      const paid = t.paid_amount != null ? Number(t.paid_amount) : Number(t.amount);
-      const bal = t.balance_due != null ? Number(t.balance_due) : Math.max(0, total - paid);
-      return bal > 0;
-    })
-    .sort((a, b) => {
-      // STRICT PRIORITY 1: Opening Balances always settle BEFORE dated bills
-      const aOpen = isOpeningBalanceRecord(a) ? 0 : 1;
-      const bOpen = isOpeningBalanceRecord(b) ? 0 : 1;
-      if (aOpen !== bOpen) return aOpen - bOpen;
-
-      // STRICT PRIORITY 2: Previous months strictly before current/later months
-      const aYm = (a.date || '').slice(0, 7);
-      const bYm = (b.date || '').slice(0, 7);
-      const aPrior = aYm && aYm < paymentYearMonth ? 0 : 1;
-      const bPrior = bYm && bYm < paymentYearMonth ? 0 : 1;
-      if (aPrior !== bPrior) return aPrior - bPrior;
-
-      // STRICT PRIORITY 3: Oldest chronological date first
-      return new Date(a.date).getTime() - new Date(b.date).getTime();
-    });
-
-  // Also load open formal Vouchers for this entity if targeting a voucher or spillover
-  const targetVoucherType = params.payment_type === 'IN' ? 'sales' : 'purchase';
-  const { data: rawVouchers } = await supabase
-    .from('vouchers')
-    .select('*')
-    .eq('party_entity_id', params.entity_id)
-    .eq('voucher_type', targetVoucherType)
-    .eq('status', 'posted')
-    .gt('balance_due', 0)
-    .order('voucher_date', { ascending: true });
-  const openVouchers = (rawVouchers || []) as any[];
-
-  let remainingPayment = paymentAmount;
-  let linkedTxnId: string | null = null;
-  let settledBillNumber = (params.bill_number || '').trim();
-  let linkedVoucherId: string | null = null;
-
-  if (params.transaction_id && params.transaction_id.startsWith('vch_')) {
-    // Specific formal Sales/Purchase Voucher selected
-    const vTarget = openVouchers.find(v => v.id === params.transaction_id);
-    if (vTarget) {
-      const total = Number(vTarget.total_amount) || 0;
-      const curPaid = Number(vTarget.paid_amount) || 0;
-      const newPaid = Math.min(total, Math.round((curPaid + remainingPayment) * 100) / 100);
-      const newDue = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-      const newStatus = newDue <= 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
-      await supabase.from('vouchers').update({
-        paid_amount: newPaid,
-        balance_due: newDue,
-        payment_status: newStatus,
-        updated_at: new Date().toISOString(),
-      }).eq('id', vTarget.id);
-      linkedVoucherId = vTarget.id;
-      if (!settledBillNumber) settledBillNumber = vTarget.voucher_number;
-    }
-  } else if (params.transaction_id) {
-    // Specific credit bill chosen
-    const target = openTxns.find(t => t.id === params.transaction_id);
-    if (target) {
-      const curPaid = Number(target.paid_amount) || 0;
-      const total = Number(target.total_amount) || Number(target.amount);
-      const newPaid = Math.min(total, Math.round((curPaid + remainingPayment) * 100) / 100);
-      const newBalance = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-      const newStatus = newBalance <= 0 ? 'PAID' : 'PARTIAL';
-
-      await supabase.from('transactions').update({
-        paid_amount: newPaid,
-        balance_due: newBalance,
-        credit_status: newStatus
-      }).eq('id', target.id);
-      linkedTxnId = target.id;
-      if (!settledBillNumber) {
-        settledBillNumber = target.reference || target.custom_data?.bill_number || (isOpeningBalanceRecord(target) ? 'OPENING BAL' : '');
-      }
-    }
-  } else {
-    // FIFO: Opening Balances first -> Prior months -> Oldest current bills -> Formal vouchers
-    for (const t of openTxns) {
-      if (remainingPayment <= 0) break;
-      const total = Number(t.total_amount) || Number(t.amount);
-      const curPaid = Number(t.paid_amount) || 0;
-      const curBal = t.balance_due != null ? Number(t.balance_due) : Math.max(0, total - curPaid);
-
-      const allocation = Math.min(remainingPayment, curBal);
-      if (allocation <= 0) continue;
-      const newPaid = Math.round((curPaid + allocation) * 100) / 100;
-      const newBal = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-      const newStatus = newBal <= 0 ? 'PAID' : 'PARTIAL';
-
-      await supabase.from('transactions').update({
-        paid_amount: newPaid,
-        balance_due: newBal,
-        credit_status: newStatus
-      }).eq('id', t.id);
-
-      if (!linkedTxnId) linkedTxnId = t.id;
-      if (!settledBillNumber) {
-        settledBillNumber = t.reference || t.custom_data?.bill_number || (isOpeningBalanceRecord(t) ? 'OPENING BAL' : '');
-      }
-      remainingPayment = Math.max(0, Math.round((remainingPayment - allocation) * 100) / 100);
-    }
-
-    // Spill remaining settlement over to oldest open formal Vouchers if any
-    for (const v of openVouchers) {
-      if (remainingPayment <= 0) break;
-      const total = Number(v.total_amount) || 0;
-      const curPaid = Number(v.paid_amount) || 0;
-      const curBal = Number(v.balance_due) || Math.max(0, total - curPaid);
-      const allocation = Math.min(remainingPayment, curBal);
-      if (allocation <= 0) continue;
-      const newPaid = Math.min(total, Math.round((curPaid + allocation) * 100) / 100);
-      const newDue = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-      await supabase.from('vouchers').update({
-        paid_amount: newPaid,
-        balance_due: newDue,
-        payment_status: newDue <= 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid',
-        updated_at: new Date().toISOString(),
-      }).eq('id', v.id);
-      if (!linkedVoucherId) linkedVoucherId = v.id;
-      if (!settledBillNumber) settledBillNumber = v.voucher_number;
-      remainingPayment = Math.max(0, Math.round((remainingPayment - allocation) * 100) / 100);
-    }
-  }
-
-  const baseNote = (params.notes || '').trim() || 'Credit Settlement';
-  const encodedNotes = (settledBillNumber || linkedVoucherId)
-    ? `${baseNote} [BILL:${settledBillNumber}${linkedVoucherId ? `|${linkedVoucherId}` : ''}]`
-    : baseNote;
-
-  // 2. Insert into credit_payments ledger
-  await supabase.from('credit_payments').insert([{
-    id: paymentId,
-    transaction_id: linkedTxnId,
-    entity_id: params.entity_id,
-    amount: paymentAmount,
-    payment_type: params.payment_type,
-    payment_date: paymentDate,
-    notes: encodedNotes,
-  }]);
-
-  if (params.skip_cash_txn) return;
-
-  // 3. DUAL ENTRY: Insert immediate cashflow transaction into transactions
-  let defaultCatId: string | null = null;
-  const { data: validCats } = await supabase
-    .from('categories')
-    .select('id')
-    .or(`type.eq.${params.payment_type},type.eq.BOTH`)
-    .limit(1);
-  if (validCats && validCats.length > 0) {
-    defaultCatId = validCats[0].id;
-  }
-
-  const cashTxnId = `txn_settle_${Date.now()}`;
-  await supabase.from('transactions').insert([{
-    id: cashTxnId,
-    type: params.payment_type,
-    amount: paymentAmount,
-    total_amount: paymentAmount,
-    paid_amount: paymentAmount,
-    balance_due: 0,
-    credit_status: 'PAID',
-    date: paymentDate,
-    category_id: defaultCatId,
-    entity_id: params.entity_id,
-    reference: settledBillNumber || null,
-    notes: params.notes ? `Credit Settlement: ${params.notes}` : `Credit Settlement Installment`,
-    custom_data: { is_credit_settlement: true, payment_id: paymentId, bill_number: settledBillNumber || null }
-  }]);
+  const {error}=await getSupabase().rpc('record_credit_atomic',{p:params});
+  if(error) throw error;
 }
 
 export async function addCreditRecord(params: {
+  business_entity_id?: string | null;
   entity_id: string;
   direction: 'TO_GET' | 'TO_GIVE';
   total_amount: number;
@@ -937,6 +736,7 @@ export async function addCreditRecord(params: {
   const newTxn = {
     id,
     type,
+    business_entity_id: params.business_entity_id,
     amount: paid, // actual immediate cash movement
     total_amount: total,
     paid_amount: paid,
@@ -967,120 +767,34 @@ export async function addCreditRecord(params: {
 }
 
 export async function deleteCreditTransaction(id: string): Promise<void> {
-  const supabase = getSupabase();
-  // 1. Find all payments tied to this credit transaction
-  const { data: payments } = await supabase.from('credit_payments').select('id').eq('transaction_id', id);
-  if (payments && payments.length > 0) {
-    for (const p of payments) {
-      // Delete any cashflow settlement transactions tied to these payments
-      await supabase.from('transactions').delete().contains('custom_data', { payment_id: p.id });
-    }
-    // Delete payments tied to this transaction
-    await supabase.from('credit_payments').delete().eq('transaction_id', id);
-  }
-
-  // 2. Delete the credit transaction itself
-  const { error } = await supabase.from('transactions').delete().eq('id', id);
-  if (error) {
-    console.error('Error deleting credit transaction:', error);
-    throw error;
-  }
+  await deleteTransactions([id]);
 }
 
-export async function deleteCreditPayment(paymentId: string): Promise<void> {
-  const supabase = getSupabase();
-  const { data: payments } = await supabase.from('credit_payments').select('*').eq('id', paymentId).limit(1);
-  if (payments && payments.length > 0) {
-    const payment = payments[0];
-    const amount = Number(payment.amount) || 0;
-    
-    if (payment.transaction_id) {
-      const { data: txns } = await supabase.from('transactions').select('*').eq('id', payment.transaction_id).limit(1);
-      if (txns && txns.length > 0) {
-        const txn = txns[0];
-        const curPaid = Number(txn.paid_amount) || 0;
-        const total = Number(txn.total_amount) || Number(txn.amount);
-        const newPaid = Math.max(0, curPaid - amount);
-        const newBal = Math.max(0, total - newPaid);
-        const newStatus = newBal <= 0 ? 'PAID' : (newPaid > 0 ? 'PARTIAL' : 'UNPAID');
-        await supabase.from('transactions').update({
-          paid_amount: newPaid,
-          balance_due: newBal,
-          credit_status: newStatus
-        }).eq('id', txn.id);
-      }
-    }
-
-    const parsedTag = parsePaymentBillTag(payment.notes);
-    if (parsedTag.targetVoucherId) {
-      const { data: vRows } = await supabase.from('vouchers').select('*').eq('id', parsedTag.targetVoucherId).limit(1);
-      if (vRows && vRows.length > 0) {
-        const vch = vRows[0];
-        const total = Number(vch.total_amount) || 0;
-        const curPaid = Number(vch.paid_amount) || 0;
-        const newPaid = Math.max(0, Math.round((curPaid - amount) * 100) / 100);
-        const newDue = Math.max(0, Math.round((total - newPaid) * 100) / 100);
-        await supabase.from('vouchers').update({
-          paid_amount: newPaid,
-          balance_due: newDue,
-          payment_status: newDue <= 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid',
-          updated_at: new Date().toISOString(),
-        }).eq('id', vch.id);
-      }
-    }
-
-    // Delete corresponding cashflow settlement transaction
-    await supabase.from('transactions').delete().contains('custom_data', { payment_id: paymentId });
-    // Delete payment record
-    await supabase.from('credit_payments').delete().eq('id', paymentId);
-  }
+export async function deleteCreditPayment(paymentId:string): Promise<void> {
+  const {error}=await getSupabase().rpc('reverse_credit_atomic',{pid:paymentId});
+  if(error) throw error;
 }
 
-export async function deleteEntityCredits(entityId: string): Promise<void> {
-  const supabase = getSupabase();
-  // 1. Delete all installment payment records for this entity
-  await supabase.from('credit_payments').delete().eq('entity_id', entityId);
-
-  // 2. Delete all credit transactions and credit settlements for this entity
-  const { data: txns } = await supabase
-    .from('transactions')
-    .select('id, custom_data, total_amount, balance_due')
-    .eq('entity_id', entityId);
-
-  if (txns && txns.length > 0) {
-    const idsToDelete = txns
-      .filter(t => 
-        t.custom_data?.is_credit_initial || 
-        t.custom_data?.is_credit_settlement || 
-        t.total_amount != null || 
-        t.balance_due != null
-      )
-      .map(t => t.id);
-
-    if (idsToDelete.length > 0) {
-      const { error } = await supabase.from('transactions').delete().in('id', idsToDelete);
-      if (error) {
-        console.error('Error deleting entity credit transactions:', error);
-        throw error;
-      }
-    }
-  }
+export async function deleteEntityCredits(entityId:string, company?:string|null):Promise<void> {
+  const supabase=getSupabase();
+  const {error}=await supabase.rpc('clear_party_credits',{p_party:entityId,p_company:company || null});
+  if(error) throw error;
 }
 
-export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER' | 'ALL' = 'ALL'): Promise<EntityCreditLedger[]> {
+export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER' | 'ALL' = 'ALL', company?: string | null): Promise<EntityCreditLedger[]> {
   const supabase = getSupabase();
   const [entities, allTxns, allPayments, vouchersRes, journalsRes] = await Promise.all([
     getEntities(),
     getTransactions(),
     getCreditPayments(),
-    supabase
+    readPages(supabase
       .from('vouchers')
-      .select('id, voucher_type, voucher_number, voucher_date, party_entity_id, total_amount, paid_amount, balance_due, payment_status, payment_method, reference, narration, source_transaction_id, status')
-      .eq('status', 'posted'),
-    supabase
+      .select('id, business_entity_id, upfront_amount, voucher_type, voucher_number, voucher_date, party_entity_id, total_amount, paid_amount, balance_due, payment_status, payment_method, reference, narration, source_transaction_id, status')
+      .eq('status', 'posted')),
+    readPages(supabase
       .from('journal_entries')
-      .select('id, entry_date, reference, narration, total_debit, total_credit, status')
-      .eq('status', 'posted'),
+      .select('id, business_entity_id, entry_date, reference, narration, total_debit, total_credit, status')
+      .eq('status', 'posted')),
   ]);
 
   const allVouchers = (vouchersRes.data || []) as any[];
@@ -1088,12 +802,12 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
   const now = new Date();
 
   const ledgers: EntityCreditLedger[] = entities.map(entity => {
-    const entTxns = allTxns.filter(t => t.entity_id === entity.id);
-    const entPayments = allPayments.filter(p => p.entity_id === entity.id);
-    const entVouchers = allVouchers.filter(v => v.party_entity_id === entity.id && !v.source_transaction_id);
+    const entTxns = allTxns.filter(t => (!company || !t.business_entity_id || t.business_entity_id===company) && t.entity_id === entity.id);
+    const entPayments = allPayments.filter(p => (!company || !p.business_entity_id || p.business_entity_id===company) && p.entity_id === entity.id);
+    const entVouchers = allVouchers.filter(v => (!company || v.business_entity_id===company) && v.party_entity_id === entity.id && !v.source_transaction_id);
     const entTdsJournals = allJournals.filter(j => {
       const tag = parseTdsJournalTag(j.narration);
-      return tag?.partyId === entity.id;
+      return (!company || j.business_entity_id===company) && tag?.partyId === entity.id;
     });
 
     let totalReceivable = 0;
@@ -1131,7 +845,7 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
           billNumber: t.reference || t.custom_data?.bill_number || (isOpenBal ? 'OPENING BAL' : null),
           narration: t.notes || (isOpenBal ? 'Opening Balance Receivable' : 'Credit Sale'),
           debit: total,
-          credit: 0,
+          credit: Number(t.amount || 0),
         });
       } else {
         totalPayableBilled += total;
@@ -1148,7 +862,7 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
           sourceLabel: isOpenBal ? 'Opening Balance (Cr)' : 'Credit Purchase (Cr)',
           billNumber: t.reference || t.custom_data?.bill_number || (isOpenBal ? 'OPENING BAL' : null),
           narration: t.notes || (isOpenBal ? 'Opening Balance Payable' : 'Credit Purchase'),
-          debit: 0,
+          debit: Number(t.amount || 0),
           credit: total,
         });
       }
@@ -1176,7 +890,7 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
           billNumber: v.voucher_number,
           narration: v.narration || `Sales Invoice ${v.voucher_number}`,
           debit: total,
-          credit: 0,
+          credit: Number(v.upfront_amount ?? 0),
         });
       } else if (v.voucher_type === 'purchase') {
         totalPayableBilled += total;
@@ -1193,7 +907,7 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
           sourceLabel: 'Purchase Voucher',
           billNumber: v.voucher_number,
           narration: v.narration || `Purchase Bill ${v.voucher_number}`,
-          debit: 0,
+          debit: Number(v.upfront_amount ?? 0),
           credit: total,
         });
       } else if (v.voucher_type === 'receipt') {
@@ -1301,8 +1015,8 @@ export async function getEntityCreditLedgers(typeFilter: 'CUSTOMER' | 'SUPPLIER'
   });
 }
 
-export async function getCreditDashboardStats() {
-  const ledgers = await getEntityCreditLedgers('ALL');
+export async function getCreditDashboardStats(company?:string|null) {
+  const ledgers = await getEntityCreditLedgers('ALL',company);
   
   let totalReceivable = 0; // Total to Get (from customers)
   let totalPayable = 0;    // Total to Give (to suppliers)
@@ -1436,7 +1150,7 @@ export function calculateCompanyCurrentBalance(
       cashMoved = 0;
     } else {
       const bankAmt = Number(custom.bank_amount) || 0;
-      cashMoved = Math.max(0, paid - bankAmt);
+      cashMoved = Math.max(0, Number(t.amount ?? paid) - bankAmt);
     }
 
     if (cashMoved <= 0) continue;

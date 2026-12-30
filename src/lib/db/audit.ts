@@ -20,6 +20,9 @@ export interface AuditLogEntry {
 const REDACTED_KEYS = new Set([
   "password",
   "token",
+  "api_key",
+  "access_token",
+  "refresh_token",
   "secret",
   "key",
   "client_secret",
@@ -33,7 +36,7 @@ function sanitizeData(data: any): any {
 
   const clean: Record<string, any> = {};
   for (const [k, v] of Object.entries(data)) {
-    if (REDACTED_KEYS.has(k.toLowerCase())) {
+    if (REDACTED_KEYS.has(k.toLowerCase()) || /^(apiKey|accessToken|refreshToken|clientSecret|serviceRoleKey)$/i.test(k)) {
       clean[k] = "[REDACTED]";
     } else if (v && typeof v === "object") {
       clean[k] = sanitizeData(v);

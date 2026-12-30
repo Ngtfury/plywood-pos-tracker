@@ -609,6 +609,6 @@ console.log("=======================================================\n");
 if (failCount > 0) {
   process.exit(1);
 } else {
-  console.log("✓ All 22 production test scenarios passed cleanly!");
+  console.log(`✓ All ${passCount} scenarios passed.`);
   process.exit(0);
 }

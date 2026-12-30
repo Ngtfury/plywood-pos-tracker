@@ -109,37 +109,44 @@
     print-color-adjust: exact !important;
   }
 
-  body.printing-document > #root {
+  /* Print in normal document flow, including the ancestors of inline reports. */
+  body:has(.dialog-frame .printable-document) > :not(.dialog-frame:has(.printable-document)),
+  body:has(.dialog-frame .printable-document) .dialog-frame > :not(:has(.printable-document)),
+  body:has(.print-report) :is(#root, #root *):has(.print-report) > :not(.print-report):not(:has(.print-report)),
+  .print-report button {
     display: none !important;
   }
 
-  body.printing-document [data-radix-portal] {
-    display: block !important;
-    position: static !important;
-  }
-
-  /* Hide Radix dialog backdrop overlay */
-  body.printing-document [data-radix-portal] > div[data-state="open"]:not([role="dialog"]) {
-    display: none !important;
-  }
-
-  body.printing-document [role="dialog"] {
+  body:has(.dialog-frame .printable-document) .dialog-frame,
+  body:has(.dialog-frame .printable-document) [role="dialog"],
+  body:has(.print-report) :is(#root, #root *):has(.print-report),
+  .print-report, .print-report div {
     position: static !important;
     inset: auto !important;
     transform: none !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+  }
+  body:has(.dialog-frame .printable-document) .dialog-frame,
+  body:has(.dialog-frame .printable-document) [role="dialog"],
+  body:has(.print-report) :is(#root, #root *):has(.print-report) {
     width: 100% !important;
     max-width: 100% !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
     border: none !important;
-    box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    background: #ffffff !important;
-    color: #000000 !important;
     display: block !important;
+    background: white !important;
+    color: black !important;
   }
+  .print-report, .print-report * { color: black !important; background: white !important; }
+  .print-report table { font-size: 10px; }
+  .print-report td, .print-report th { padding: 4px; white-space: normal; overflow-wrap: anywhere; }
+  tr { break-inside: avoid; }
+  tfoot { display: table-row-group; break-inside: avoid; }
 
   .printable-document {
     display: block !important;
@@ -157,4 +164,50 @@
     display: none !important;
   }
 }
+
+
+/* Sales voucher preview and A4 print share the same measurements. */
+@media screen {
+  .sales-paper { min-width: 180mm; }
+}
+.printable-document.sales-paper {
+  width: 100%;
+  max-width: 193mm !important;
+  margin: auto !important;
+  background: white;
+  color: black;
+  font: 9.5pt/1.23 Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+.sales-paper :is(header,footer,.words) { break-inside: avoid; }
+.sales-paper .pair { display: flex; justify-content: space-between; }
+.sales-paper .identity { min-height: 40mm; font-size: 8.5pt; }
+.sales-paper .identity dl { width: 55%; grid-template-columns: 18mm 1fr; }
+.sales-paper .identity > div { text-align:center; width: 38mm; }
+.sales-paper img { width: 34mm; height: 34mm; object-fit: contain; margin: auto; }
+.sales-paper h1 { font: bold 23pt/1.05 Georgia,serif; text-transform: uppercase; }
+.sales-paper dl { display: grid; grid-template-columns: 34mm 1fr; align-content:start; }
+.sales-paper dd { padding-left: 3mm; position: relative; }
+.sales-paper dd::before { content: ":"; position:absolute; left:0; font-weight:400; }
+.sales-paper .halves { display: grid; grid-template-columns: 1fr 1fr; margin-top:1mm; }
+.sales-paper .halves > * { padding: 0 1mm; }
+.sales-paper .parties { border:1px solid #555; border-bottom:0; }
+.sales-paper .parties section { padding: 1mm; }
+.sales-paper .parties section + section { border-left:1px solid #555; }
+.sales-paper table { width:100%; table-layout:fixed; border-collapse:collapse; font-size: 8.5pt; }
+.sales-paper :is(td,th) { padding: .6mm; border:1px solid #666; }
+.sales-paper th { font-weight:400; text-align:center; }
+.sales-paper td { text-align:right; }
+.sales-paper .goods td { border-block:0; vertical-align:top; padding-block:1mm; }
+.sales-paper .goods :is(td:nth-child(2),td:nth-child(3)), .sales-paper .taxes tr:not(.total) td:first-child { text-align:left; }
+.sales-paper .goods td:nth-child(5) { font-size:7.6pt; }
+.sales-paper .goods td:nth-child(8) { font-size:7.5pt; text-align:center; }
+.sales-paper .total td { border-block:1px solid #444; font-weight:bold; }
+.sales-paper .words { padding:1mm 0; font-size:8.5pt; }
+.sales-paper .words strong { font-size:9.5pt; }
+.sales-paper .closing { align-items:end; border-bottom:1px solid #555; font-size:9pt; }
+.sales-paper .closing > :first-child { padding: 1mm 5mm 1mm 0; }
+.sales-paper .closing > :last-child { padding:0; font-size:8.5pt; }
+.sales-paper .closing dd, .sales-paper .identity dd { font-weight:bold; }
+.sales-paper .signature { display:flex; flex-direction:column; justify-content:space-between; min-height:15mm; border:1px solid #555; border-bottom:0; text-align:right; padding:1mm; }
 

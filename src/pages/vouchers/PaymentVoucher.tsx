@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -22,10 +23,10 @@ import {
 import type { Voucher, BankAccount } from "@/lib/db/erp";
 import { formatTdsJournalReference, formatTdsJournalTag } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher, applyVoucherSettlement,
-  getBankAccounts, ensureTdsAccounts, insertJournalEntry,
+  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getBankAccounts, ensureTdsAccounts,
 } from "@/lib/db/accounting";
-import { getEntities, getTransactions, recordCreditPayment, isOpeningBalanceRecord, Entity, Transaction } from "@/lib/db/queries";
+import { getEntities, getTransactions, isOpeningBalanceRecord, Entity, Transaction } from "@/lib/db/queries";
 
 export function PaymentVoucher() {
   const selectedEntityId = useStore((s) => s.selectedBusinessEntityId);
@@ -44,7 +45,7 @@ export function PaymentVoucher() {
   const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
-  const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [voucherDate, setVoucherDate] = useState(() => localDay());
   const [payeeId, setPayeeId] = useState("");
   const [selectedPurchaseId, setSelectedPurchaseId] = useState<string>("auto_opening");
   const [amount, setAmount] = useState("");
@@ -63,7 +64,7 @@ export function PaymentVoucher() {
       }),
       getEntities(),
       getVouchers({
-        voucherType: "purchase",
+        voucherType: "purchase", businessEntityId: selectedEntityId || undefined,
       }),
       getTransactions(),
       getBankAccounts(selectedEntityId || undefined),
@@ -72,7 +73,7 @@ export function PaymentVoucher() {
         setVouchers(payList);
         setParties(entList);
         setOpenPurchases(purList.filter((p) => p.status === "posted" && Number(p.balance_due) > 0));
-        setOpenPayableTxns(txnList.filter((t) => t.type === "OUT" && !t.custom_data?.is_credit_settlement && (t.balance_due || 0) > 0));
+        setOpenPayableTxns(txnList.filter((t) => (!selectedEntityId || !t.business_entity_id || t.business_entity_id === selectedEntityId) && t.type === "OUT" && !t.custom_data?.is_credit_settlement && (t.balance_due || 0) > 0));
         setBankAccounts(banks.filter((b) => b.is_active !== false));
       })
       .catch(console.error)
@@ -98,12 +99,12 @@ export function PaymentVoucher() {
     }
     setEditingVoucherId(null);
     try {
-      const nextNum = await getNextVoucherNumber("PAY");
+      const nextNum = await getNextVoucherNumber("PAY",selectedEntityId);
       setVoucherNumber(nextNum);
     } catch {
       setVoucherNumber(`PAY-${new Date().getFullYear()}-0001`);
     }
-    setVoucherDate(new Date().toISOString().split("T")[0]);
+    setVoucherDate(localDay());
     setPayeeId("");
     setSelectedPurchaseId("auto_opening");
     setAmount("");
@@ -118,11 +119,11 @@ export function PaymentVoucher() {
   const openEditDialog = (v: Voucher) => {
     setEditingVoucherId(v.id);
     setVoucherNumber(v.voucher_number);
-    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : localDay());
     setPayeeId(v.party_entity_id || "");
-    setSelectedPurchaseId("none");
+    setSelectedPurchaseId(v.settlement_target || "none");
     setAmount(String(v.total_amount ?? v.paid_amount ?? ""));
-    setTdsCutAmount("");
+    setTdsCutAmount(String(v.tds_amount || ""));
     setPaymentMethod((v.payment_method as "bank" | "cash" | "upi") || "bank");
     setBankAccountId(v.bank_account_id || "");
     setReference(v.reference || "");
@@ -154,7 +155,7 @@ export function PaymentVoucher() {
     if (!selectedEntityId) return;
     const payAmount = parseFloat(amount);
     const tdsNum = parseFloat(tdsCutAmount) || 0;
-    const totalSettled = payAmount + tdsNum;
+    if (tdsNum < 0) return alert("TDS cannot be negative.");
     if (!payeeId || !payAmount || payAmount <= 0) {
       alert("Please specify a payee party and a valid amount.");
       return;
@@ -206,58 +207,30 @@ export function PaymentVoucher() {
         ],
       };
 
-      if (editingVoucherId) {
-        await updateVoucher(editingVoucherId, payload);
-      } else {
-        await insertVoucher(payload);
-        if (selectedPurchaseId === "auto_opening") {
-          await recordCreditPayment({
-            entity_id: payeeId,
-            amount: totalSettled,
-            payment_type: "OUT",
-            transaction_id: null,
-            payment_date: voucherDate + "T12:00:00Z",
-            notes: `Payment ${voucherNumber}${tdsNum > 0 ? ` (incl. TDS ₹${tdsNum})` : ""}`,
-            bill_number: voucherNumber,
-            skip_cash_txn: true,
-          });
-        } else if (selectedPurchaseId.startsWith("txn:")) {
-          await recordCreditPayment({
-            entity_id: payeeId,
-            amount: totalSettled,
-            payment_type: "OUT",
-            transaction_id: selectedPurchaseId.slice(4),
-            payment_date: voucherDate + "T12:00:00Z",
-            notes: `Payment ${voucherNumber}${tdsNum > 0 ? ` (incl. TDS ₹${tdsNum})` : ""}`,
-            bill_number: targetBillNo || voucherNumber,
-            skip_cash_txn: true,
-          });
-        } else if (selectedPurchaseId !== "none") {
-          await applyVoucherSettlement(selectedPurchaseId, totalSettled);
-        }
-
-        if (tdsNum > 0) {
-          const { tdsPayableId } = await ensureTdsAccounts();
-          const tag = formatTdsJournalTag({
-            kind: "purchase",
-            partyId: payeeId,
-            partyName: pickedPayee?.name || "Supplier",
-            billId: selectedPurchaseId.startsWith("txn:") ? selectedPurchaseId.slice(4) : selectedPurchaseId,
-            billNumber: targetBillNo || voucherNumber,
-            billSource: selectedPurchaseId.startsWith("txn:") || selectedPurchaseId === "auto_opening" ? "transaction" : "voucher",
-          });
-          await insertJournalEntry({
-            business_entity_id: selectedEntityId,
-            entry_date: voucherDate + "T12:00:00Z",
-            reference: formatTdsJournalReference({ kind: "purchase", partyId: payeeId, partyName: "", billId: voucherNumber, billNumber: targetBillNo || voucherNumber }),
-            narration: `TDS Deducted on Payment ${voucherNumber} to ${pickedPayee?.name || "Supplier"} ${tag}`,
-            lines: [
-              { account_id: "acc_payable", debit_amount: tdsNum, credit_amount: 0, narration: `Supplier TDS cut (${targetBillNo || voucherNumber})` },
-              { account_id: tdsPayableId, debit_amount: 0, credit_amount: tdsNum, narration: `TDS Payable (${pickedPayee?.name || ""})` },
-            ],
-          });
-        }
+      let tds: Voucher["tds"];
+      if (tdsNum > 0) {
+        const { tdsPayableId } = await ensureTdsAccounts();
+        const tag = formatTdsJournalTag({
+          kind: "purchase",
+          partyId: payeeId,
+          partyName: pickedPayee?.name || "Supplier",
+          billId: selectedPurchaseId.startsWith("txn:") ? selectedPurchaseId.slice(4) : selectedPurchaseId,
+          billNumber: targetBillNo || voucherNumber,
+          billSource: selectedPurchaseId.startsWith("txn:") || selectedPurchaseId === "auto_opening" ? "transaction" : "voucher",
+        });
+        tds = {
+          reference: formatTdsJournalReference({ kind: "purchase", partyId: payeeId, partyName: "", billId: voucherNumber, billNumber: targetBillNo || voucherNumber }),
+          narration: `TDS Deducted on Payment ${voucherNumber} to ${pickedPayee?.name || "Supplier"} ${tag}`,
+          lines: [
+            { account_id: "acc_payable", debit_amount: tdsNum, credit_amount: 0, narration: `Supplier TDS cut (${targetBillNo || voucherNumber})` },
+            { account_id: tdsPayableId, debit_amount: 0, credit_amount: tdsNum, narration: `TDS Payable (${pickedPayee?.name || ""})` },
+          ],
+        };
       }
+
+      const posting = {...payload, settlement_target: selectedPurchaseId, tds_amount: tdsNum, tds};
+      if (editingVoucherId) await updateVoucher(editingVoucherId, posting);
+      else await insertVoucher(posting);
 
       triggerRefresh();
       setDialogOpen(false);
@@ -519,6 +492,7 @@ export function PaymentVoucher() {
                     <SelectValue placeholder="Select Purchase Bill or Opening Balance" />
                   </SelectTrigger>
                   <SelectContent searchable searchPlaceholder="Search purchase bill #...">
+                    {editingVoucherId && !["auto_opening","none"].includes(selectedPurchaseId) && !supplierPurchases.some(v=>v.id===selectedPurchaseId) && !openPayableTxns.some(v=>"txn:"+v.id===selectedPurchaseId) && <SelectItem value={selectedPurchaseId}>Previously settled bill ({reference || selectedPurchaseId})</SelectItem>}
                     <SelectItem value="auto_opening">Auto — Reduce Opening Balance First, then Oldest Bills</SelectItem>
                     <SelectItem value="none">-- On Account Only (Do not settle bills) --</SelectItem>
                     {supplierOpenCredits.map((t) => {

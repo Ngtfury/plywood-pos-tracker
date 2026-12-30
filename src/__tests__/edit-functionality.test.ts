@@ -120,10 +120,10 @@ assert(fs.existsSync(auditPath), 'Audit service exists at src/lib/db/audit.ts');
 const auditContent = fs.readFileSync(auditPath, 'utf8');
 
 const hasSanitization =
-  auditContent.includes('SECRET_KEYS') &&
-  auditContent.includes("'password'") &&
-  auditContent.includes("'token'") &&
-  auditContent.includes("'api_key'") &&
+  auditContent.includes('REDACTED_KEYS') &&
+  auditContent.includes('"password"') &&
+  auditContent.includes('"token"') &&
+  auditContent.includes('"api_key"') &&
   auditContent.includes('[REDACTED]');
 
 assert(hasSanitization, 'Audit logging engine safely redacts sensitive keys (passwords, tokens, api keys)');
@@ -131,7 +131,7 @@ assert(hasSanitization, 'Audit logging engine safely redacts sensitive keys (pas
 const hasNonBlockingDesign =
   auditContent.includes('try {') &&
   auditContent.includes('console.warn') &&
-  auditContent.includes('action: entry.action || \'UPDATE\'');
+  auditContent.includes('action: params.action || "UPDATE"');
 
 assert(hasNonBlockingDesign, 'Audit logging executes non-blocking error handling to ensure master updates never stall');
 
@@ -147,8 +147,8 @@ const queriesContent = fs.readFileSync(queriesPath, 'utf8');
 // Ensure updateEntity only updates entities table, never modifying transactions or credit_payments
 const updateEntityDoesNotAlterTransactions =
   queriesContent.includes('export async function updateEntity') &&
-  !queriesContent.slice(queriesContent.indexOf('export async function updateEntity'), queriesContent.indexOf('export async function deleteEntities')).includes("from('transactions')") &&
-  !queriesContent.slice(queriesContent.indexOf('export async function updateEntity'), queriesContent.indexOf('export async function deleteEntities')).includes("from('credit_payments')");
+  !queriesContent.slice(queriesContent.indexOf('export async function updateEntity'), queriesContent.indexOf('export async function getTransactions')).includes("from('transactions')") &&
+  !queriesContent.slice(queriesContent.indexOf('export async function updateEntity'), queriesContent.indexOf('export async function getTransactions')).includes("from('credit_payments')");
 
 assert(updateEntityDoesNotAlterTransactions, 'Entity editing updates public.entities only, preserving historical transactions and balances');
 
@@ -204,14 +204,14 @@ const entitiesUiPath = path.join(projectRoot, 'src', 'pages', 'entities', 'Entit
 const entitiesUiContent = fs.readFileSync(entitiesUiPath, 'utf8');
 
 const hasEntitiesEditUi =
-  entitiesUiContent.includes('handleEdit') &&
-  entitiesUiContent.includes('isEditing') &&
+  entitiesUiContent.includes('openEditModal') &&
+  entitiesUiContent.includes('editingEntity') &&
   entitiesUiContent.includes('updateEntity') &&
-  entitiesUiContent.includes('creditLimit') &&
-  entitiesUiContent.includes('creditPeriod') &&
-  entitiesUiContent.includes('creditTerms') &&
-  entitiesUiContent.includes('contactPerson') &&
-  entitiesUiContent.includes('paymentTerms') &&
+  entitiesUiContent.includes('credit_limit') &&
+  entitiesUiContent.includes('credit_period') &&
+  entitiesUiContent.includes('credit_terms') &&
+  entitiesUiContent.includes('contact_person') &&
+  entitiesUiContent.includes('payment_terms') &&
   entitiesUiContent.includes('gstin');
 
 assert(hasEntitiesEditUi, 'Entities.tsx implements Edit action with comprehensive modal for Customers and Suppliers');
@@ -221,7 +221,7 @@ const creditsUiPath = path.join(projectRoot, 'src', 'pages', 'credits', 'Credits
 const creditsUiContent = fs.readFileSync(creditsUiPath, 'utf8');
 
 const hasCreditsEditUi =
-  creditsUiContent.includes('handleOpenEditCredit') &&
+  creditsUiContent.includes('openEditCreditSettings') &&
   creditsUiContent.includes('handleSaveCreditSettings') &&
   creditsUiContent.includes('editCreditLimit') &&
   creditsUiContent.includes('editCreditPeriod') &&
@@ -235,8 +235,8 @@ const categoriesUiPath = path.join(projectRoot, 'src', 'pages', 'categories', 'C
 const categoriesUiContent = fs.readFileSync(categoriesUiPath, 'utf8');
 
 const hasCategoriesEditUi =
-  categoriesUiContent.includes('handleOpenEdit') &&
-  categoriesUiContent.includes('handleSaveCategory') &&
+  categoriesUiContent.includes('openEditModal') &&
+  categoriesUiContent.includes('handleSave') &&
   categoriesUiContent.includes('updateCategory') &&
   categoriesUiContent.includes('description');
 
@@ -247,9 +247,9 @@ const productsUiPath = path.join(projectRoot, 'src', 'pages', 'inventory', 'Prod
 const productsUiContent = fs.readFileSync(productsUiPath, 'utf8');
 
 const hasProductsEditUi =
-  productsUiContent.includes('handleOpenEditProduct') &&
+  productsUiContent.includes('openEditProductModal') &&
   productsUiContent.includes('handleSaveProduct') &&
-  productsUiContent.includes('handleOpenEditVariant') &&
+  productsUiContent.includes('openEditVariantModal') &&
   productsUiContent.includes('handleSaveVariant') &&
   productsUiContent.includes('upsertProduct') &&
   productsUiContent.includes('upsertProductVariant') &&
@@ -265,7 +265,7 @@ const businessEntitiesUiPath = path.join(projectRoot, 'src', 'pages', 'business-
 const businessEntitiesUiContent = fs.readFileSync(businessEntitiesUiPath, 'utf8');
 
 const hasBusinessEntitiesEditUi =
-  businessEntitiesUiContent.includes('handleOpenEdit') &&
+  businessEntitiesUiContent.includes('openEdit') &&
   businessEntitiesUiContent.includes('handleSave') &&
   businessEntitiesUiContent.includes('upsertBusinessEntity') &&
   businessEntitiesUiContent.includes('warehouse') &&
@@ -281,8 +281,8 @@ const mastersUiContent = fs.readFileSync(mastersUiPath, 'utf8');
 const hasMastersEditUi =
   mastersUiContent.includes('"UNITS"') &&
   mastersUiContent.includes('upsertUnitOfMeasurement') &&
-  mastersUiContent.includes('handleOpenEditUnit') &&
-  mastersUiContent.includes('handleOpenEditAccount') &&
+  mastersUiContent.includes('setUnitForm({ ...u })') &&
+  mastersUiContent.includes('setAccForm({ ...acc })') &&
   mastersUiContent.includes('upsertAccount') &&
   mastersUiContent.includes('monthly_remun') &&
   mastersUiContent.includes('profit_share_pct') &&
@@ -310,8 +310,8 @@ const bankingUiPath = path.join(projectRoot, 'src', 'pages', 'banking', 'Banking
 const bankingUiContent = fs.readFileSync(bankingUiPath, 'utf8');
 
 const hasBankingEditUi =
-  bankingUiContent.includes('handleOpenEditStatement') &&
-  bankingUiContent.includes('handleUpdateStatement') &&
+  bankingUiContent.includes('handleOpenEdit') &&
+  bankingUiContent.includes('handleSaveEdit') &&
   bankingUiContent.includes('updateBankStatementTransaction') &&
   bankingUiContent.includes('Edit Bank Statement Entry');
 

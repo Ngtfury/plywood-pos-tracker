@@ -66,6 +66,7 @@ export const MASTER_TABLE_COLUMNS: Record<RequiredTable, string[]> = {
     'custom_data', 'business_entity_id', 'created_at',
   ],
   credit_payments: [
+    'allocations','business_entity_id',
     'id', 'transaction_id', 'entity_id', 'amount', 'payment_type',
     'payment_date', 'notes', 'created_at',
   ],
@@ -119,6 +120,7 @@ export const MASTER_TABLE_COLUMNS: Record<RequiredTable, string[]> = {
     'id', 'business_entity_id', 'voucher_type', 'voucher_number', 'voucher_date',
     'party_entity_id', 'subtotal', 'tax_amount', 'total_amount', 'paid_amount',
     'balance_due', 'payment_status', 'payment_method', 'bank_account_id',
+    'upfront_amount', 'allocations', 'settlement_target', 'expense_category_id', 'tds_amount', 'tds_journal_id',
     'reference', 'narration', 'source_transaction_id', 'journal_entry_id',
     'status', 'created_at', 'updated_at',
   ],
@@ -128,6 +130,7 @@ export const MASTER_TABLE_COLUMNS: Record<RequiredTable, string[]> = {
     'line_total', 'unit_cost', 'debit_account_id', 'credit_account_id', 'created_at',
   ],
   journal_entries: [
+    'allocations',
     'id', 'business_entity_id', 'entry_date', 'reference', 'narration',
     'total_debit', 'total_credit', 'is_balanced', 'status', 'created_at', 'updated_at',
   ],
@@ -136,7 +139,7 @@ export const MASTER_TABLE_COLUMNS: Record<RequiredTable, string[]> = {
     'narration', 'created_at',
   ],
   salary_records: [
-    'id', 'business_entity_id', 'voucher_date', 'salary_month', 'salary_frequency',
+    'disbursements', 'id', 'business_entity_id', 'voucher_date', 'salary_month', 'salary_frequency',
     'payee_type', 'employee_id', 'partner_id', 'payee_name', 'booked_amount',
     'paid_amount', 'status', 'expense_account_id', 'payable_account_id',
     'booking_journal_id', 'payment_journal_id', 'payment_method', 'bank_account_id',

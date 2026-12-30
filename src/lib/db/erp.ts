@@ -227,6 +227,17 @@ export interface VoucherEInvoiceInfo {
   termsOfDelivery?: string;
   companyPan?: string;
   hsnCode?: string;
+  cin?: string;
+  reverseCharge?: string;
+  billMobile?: string;
+  shipMobile?: string;
+  billPin?: string;
+  shipPin?: string;
+  billStateCode?: string;
+  swift?: string;
+  holder?: string;
+  qrImage?: string;
+  items?: { hsn?: string; altSqm?: string; spec?: string }[];
 }
 
 export interface VoucherMetadata {
@@ -294,6 +305,10 @@ export function parseVoucherReference(ref: string | null | undefined): VoucherMe
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       const parsed = JSON.parse(trimmed);
       return {
+        saleType: parsed.saleType,
+        targetEntityId: parsed.targetEntityId,
+        targetEntityName: parsed.targetEntityName,
+        eInvoice: parsed.eInvoice,
         transport: parsed.transport,
         shipping: parsed.shipping,
         customRef: parsed.customRef,
@@ -311,14 +326,18 @@ export function formatVoucherReference(meta: VoucherMetadata): string | null {
   const hasTransport = meta.transport && Object.values(meta.transport).some(v => Boolean(v && v.trim()));
   const hasShipping = meta.shipping && (!meta.shipping.sameAsBuyer || Boolean(meta.shipping.consigneeName));
   const hasCustomRef = Boolean(meta.customRef && meta.customRef.trim());
-  const hasRoundOff = typeof meta.roundOff === 'number' && meta.roundOff !== 0;
+  const hasRoundOff = typeof meta.roundOff === 'number';
   const hasTaxSplit = Boolean(meta.taxSplit);
 
-  if (!hasTransport && !hasShipping && !hasRoundOff && !hasTaxSplit) {
+  if (!meta.eInvoice && !meta.saleType && !meta.targetEntityId && !hasTransport && !hasShipping && !hasRoundOff && !hasTaxSplit) {
     return hasCustomRef ? (meta.customRef?.trim() || null) : null;
   }
 
   return JSON.stringify({
+    saleType: meta.saleType,
+    targetEntityId: meta.targetEntityId,
+    targetEntityName: meta.targetEntityName,
+    eInvoice: meta.eInvoice,
     ...(hasTransport ? { transport: meta.transport } : {}),
     ...(hasShipping ? { shipping: meta.shipping } : {}),
     ...(hasCustomRef ? { customRef: meta.customRef?.trim() } : {}),
@@ -365,6 +384,7 @@ export function computeNextVoucherNumber(
   const latestVoucher = existingVouchers[0];
   if (latestVoucher?.voucher_number) {
     const trimmed = latestVoucher.voucher_number.trim();
+    if (trimmed.startsWith(prefix+"-") && /^\d{4}-\d+$/.test(trimmed.slice(prefix.length+1))) return expectedPrefix+"0001";
     const match = trimmed.match(/^(.*?)(\d+)$/);
     if (match) {
       const textPrefix = match[1];
@@ -409,7 +429,7 @@ export function numberToIndianWords(amount: number): string {
   const remainder = integerPart % 1000;
 
   let words = '';
-  if (crore > 0) words += convertTwoDigits(crore) + ' Crore ';
+  if (crore > 0) words += (crore < 100 ? convertTwoDigits(crore) : numberToIndianWords(crore).slice(4,-5)) + ' Crore ';
   if (lakh > 0) words += convertTwoDigits(lakh) + ' Lakh ';
   if (thousand > 0) words += convertTwoDigits(thousand) + ' Thousand ';
   if (remainder > 0) words += convertThreeDigits(remainder) + ' ';
@@ -425,6 +445,13 @@ export function numberToIndianWords(amount: number): string {
 }
 
 export interface Voucher {
+  upfront_amount?: number;
+  expense_category_id?: string | null;
+  tds_amount?: number;
+  tds?: { reference: string; narration: string; lines: unknown[] };
+  settlement_target?: string;
+  journal_entry_id?: string;
+  tds_journal_id?: string;
   id: string;
   business_entity_id: string;
   voucher_type: 'sales' | 'purchase' | 'payment' | 'receipt' | 'expense';
@@ -451,6 +478,7 @@ export interface Voucher {
   party_entity_name?: string;
   party_entity_gstin?: string;
   party_entity_address?: string;
+  party_entity_phone?: string;
   party_entity_type?: string;
   bank_name?: string;
   account_no?: string;
@@ -464,6 +492,7 @@ export interface Voucher {
 }
 
 export interface VoucherLine {
+  unit_cost?: number;
   id: string;
   voucher_id: string;
   line_no: number;

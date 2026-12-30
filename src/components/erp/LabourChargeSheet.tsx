@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -120,7 +121,7 @@ function defaultState(): LabourSheetState {
 }
 
 export function LabourChargeSheet() {
-  const [sheetDate, setSheetDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [sheetDate, setSheetDate] = useState(() => localDay());
   const [data, setData] = useState<LabourSheetState>(defaultState);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
@@ -218,7 +219,7 @@ export function LabourChargeSheet() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="print-report space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Label className="text-xs font-semibold">Sheet Date:</Label>

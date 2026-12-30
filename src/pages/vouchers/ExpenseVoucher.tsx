@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -19,9 +20,9 @@ import {
 import {
   DollarSign, PlusCircle, Ban, Trash2, Pencil
 } from "lucide-react";
-import type { Voucher } from "@/lib/db/erp";
+import type { Voucher, BankAccount } from "@/lib/db/erp";
 import {
-  getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
+  getBankAccounts, getVouchers, insertVoucher, updateVoucher, getNextVoucherNumber, cancelVoucher, deleteVoucher,
 } from "@/lib/db/accounting";
 import { getCategories, Category } from "@/lib/db/queries";
 
@@ -32,6 +33,8 @@ export function ExpenseVoucher() {
 
   const [loading, setLoading] = useState(true);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [banks,setBanks] = useState<BankAccount[]>([]);
+  const [bankId,setBankId] = useState("");
   const [categories, setCategories] = useState<Category[]>([]);
 
   // Dialog State
@@ -39,7 +42,7 @@ export function ExpenseVoucher() {
   const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [voucherNumber, setVoucherNumber] = useState("");
-  const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [voucherDate, setVoucherDate] = useState(() => localDay());
   const [categoryId, setCategoryId] = useState("");
   const [amount, setAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
@@ -53,9 +56,10 @@ export function ExpenseVoucher() {
         voucherType: "expense",
         businessEntityId: selectedEntityId || undefined,
       }),
-      getCategories("OUT"),
+      getCategories("OUT"), getBankAccounts(selectedEntityId || undefined),
     ])
-      .then(([expList, catList]) => {
+      .then(([expList, catList, accounts]) => {
+        setBanks(accounts.filter(b=>b.is_active!==false));
         setVouchers(expList);
         setCategories(catList);
       })
@@ -71,13 +75,14 @@ export function ExpenseVoucher() {
       return;
     }
     try {
-      const nextNum = await getNextVoucherNumber("EXP");
+      const nextNum = await getNextVoucherNumber("EXP",selectedEntityId);
       setVoucherNumber(nextNum);
     } catch {
       setVoucherNumber(`EXP-${new Date().getFullYear()}-0001`);
     }
+    setBankId("");
     setEditingVoucherId(null);
-    setVoucherDate(new Date().toISOString().split("T")[0]);
+    setVoucherDate(localDay());
     setCategoryId(categories[0]?.id || "");
     setAmount("");
     setPaymentMethod("cash");
@@ -89,8 +94,9 @@ export function ExpenseVoucher() {
   const openEditDialog = (v: Voucher) => {
     setEditingVoucherId(v.id);
     setVoucherNumber(v.voucher_number);
-    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
-    setCategoryId(categories[0]?.id || "");
+    setVoucherDate(v.voucher_date ? v.voucher_date.split("T")[0] : localDay());
+    setBankId(v.bank_account_id || "");
+    setCategoryId(v.expense_category_id || categories.find(c=>c.name===v.lines?.[0]?.description)?.id || "");
     setAmount(String(v.total_amount ?? v.paid_amount ?? ""));
     setPaymentMethod(v.payment_method || "cash");
     setReference(v.reference || "");
@@ -111,6 +117,7 @@ export function ExpenseVoucher() {
       return;
     }
 
+    if(paymentMethod!=="cash" && !bankId) return alert("Select the bank account for this expense.");
     setSaving(true);
     try {
       const selectedCat = categories.find((c) => c.id === categoryId);
@@ -134,7 +141,7 @@ export function ExpenseVoucher() {
         balance_due: 0,
         payment_status: "paid" as const,
         payment_method: paymentMethod,
-        bank_account_id: null,
+        bank_account_id: paymentMethod==="cash"?null:bankId, expense_category_id:categoryId,
         reference: reference || null,
         narration: narration.trim(),
         source_transaction_id: null,
@@ -437,6 +444,13 @@ export function ExpenseVoucher() {
                 </div>
               </div>
 
+              {paymentMethod!=="cash" && <div className="space-y-1">
+                <Label>Pay from bank account</Label>
+                <Select value={bankId} onValueChange={setBankId}>
+                  <SelectTrigger><SelectValue placeholder="Select bank account" /></SelectTrigger>
+                  <SelectContent>{banks.map(b=><SelectItem key={b.id} value={b.id}>{b.bank_name} ({b.account_no})</SelectItem>)}</SelectContent>
+                </Select>
+              </div>}
               <div className="space-y-1">
                 <Label className="text-xs">Reference (Bill / Receipt #)</Label>
                 <Input

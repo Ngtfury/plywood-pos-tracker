@@ -1055,7 +1055,13 @@ BEGIN
         END IF;
 
         UPDATE public.stock_balances
-        SET qty_sheets = GREATEST(0, v_new_sheets),
+        SET avg_cost = CASE WHEN (p_movement_type IN ('purchase','production_in') OR
+               (p_movement_type='adjustment_out' AND p_reference_type IN ('voucher_cancellation','production_cancellation')))
+               AND v_new_sheets+v_new_pieces+v_new_other>0 THEN
+              greatest(0,(avg_cost*(v_cur_sheets+v_cur_pieces+v_cur_other)+
+              v_direction*p_unit_cost*(p_qty_sheets+p_qty_pieces+p_qty_other))/(v_new_sheets+v_new_pieces+v_new_other))
+              ELSE avg_cost END,
+            qty_sheets = GREATEST(0, v_new_sheets),
             qty_sqft   = GREATEST(0, v_new_sqft),
             qty_pieces = GREATEST(0, v_new_pieces),
             qty_other  = GREATEST(0, v_new_other),
@@ -1103,6 +1109,7 @@ DECLARE
     v_plywood_move_id  TEXT;
     v_calc_consumed    NUMERIC;
     v_actual_consumed  NUMERIC;
+    veneer_cost numeric;
     v_plywood_cat      TEXT;
     v_veneer_cat       TEXT;
 BEGIN
@@ -1154,6 +1161,8 @@ BEGIN
         p_notes, 'posted', NOW()
     );
 
+    SELECT avg_cost INTO veneer_cost FROM stock_balances WHERE business_entity_id=p_business_entity_id
+      AND product_id=p_face_veneer_product_id AND variant_id IS NULL FOR UPDATE;
     v_veneer_move_id := public.post_stock_movement(
         p_business_entity_id := p_business_entity_id,
         p_product_id         := p_face_veneer_product_id,
@@ -1181,6 +1190,7 @@ BEGIN
         p_reference_id       := v_id,
         p_reference_type     := 'production',
         p_narration          := 'Finished plywood produced in entry ' || v_id,
+        p_unit_cost          := coalesce(veneer_cost,0)*v_actual_consumed/p_sheets_produced,
         p_movement_date      := p_production_date
     );
 
@@ -1252,6 +1262,145 @@ END;
 $$;
 
 -- -------------------------------------------------------------------------
+-- Keep original tender separate from the running amount settled.
+ALTER TABLE public.vouchers ADD COLUMN IF NOT EXISTS upfront_amount numeric(14,2),
+  ADD COLUMN IF NOT EXISTS settlement_target text,
+  ADD COLUMN IF NOT EXISTS allocations jsonb,
+  ADD COLUMN IF NOT EXISTS tds_amount numeric(14,2) DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS tds_journal_id text,
+  ADD COLUMN IF NOT EXISTS expense_category_id text;
+ALTER TABLE public.credit_payments ADD COLUMN IF NOT EXISTS allocations jsonb,
+  ADD COLUMN IF NOT EXISTS business_entity_id text;
+ALTER TABLE public.salary_records ADD COLUMN IF NOT EXISTS disbursements jsonb;
+ALTER TABLE public.journal_entries ADD COLUMN IF NOT EXISTS allocations jsonb;
+UPDATE public.vouchers v SET upfront_amount =
+  CASE WHEN voucher_type IN ('sales','purchase') AND EXISTS
+    (SELECT 1 FROM public.journal_lines WHERE journal_id=v.journal_entry_id)
+  THEN LEAST(paid_amount,(SELECT COALESCE(sum(debit_amount+credit_amount),0)
+    FROM public.journal_lines WHERE journal_id=v.journal_entry_id AND account_id IN ('acc_bank','acc_cash')))
+  ELSE paid_amount END WHERE upfront_amount IS NULL;
+UPDATE public.salary_records SET disbursements = CASE WHEN paid_amount>0 THEN
+  jsonb_build_array(jsonb_build_object('amount',paid_amount,'bank',bank_account_id,'method',payment_method,'journal',payment_journal_id,'date',payment_date))
+  ELSE '[]'::jsonb END WHERE disbursements IS NULL;
+ALTER TABLE public.salary_records ALTER COLUMN disbursements SET DEFAULT '[]'::jsonb;
+
+-- Each application locks its targets and returns an exact, reversible allocation.
+CREATE OR REPLACE FUNCTION public.allocate_bills(biz text, party text, direction text, target text, amount_due numeric)
+RETURNS jsonb LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE r record; result jsonb := '[]'; part numeric; remaining numeric:=round(amount_due,2);
+BEGIN
+  IF target='none' THEN RETURN result; END IF;
+  IF remaining<=0 OR party IS NULL THEN RAISE EXCEPTION 'Invalid settlement'; END IF;
+  IF biz IS NULL AND target='auto_opening' THEN
+    SELECT CASE WHEN count(distinct company)=1 THEN min(company) END INTO biz FROM (
+      SELECT business_entity_id company FROM vouchers WHERE party_entity_id=party AND balance_due>0 AND status='posted'
+        AND voucher_type=CASE WHEN direction='IN' THEN 'sales' ELSE 'purchase' END
+      UNION ALL SELECT business_entity_id FROM transactions WHERE entity_id=party AND type=direction AND balance_due>0
+    ) companies;
+  END IF;
+  IF biz IS NULL AND target='auto_opening' AND EXISTS (
+    SELECT 1 FROM vouchers WHERE party_entity_id=party AND balance_due>0 AND status='posted'
+    UNION ALL SELECT 1 FROM transactions WHERE entity_id=party AND business_entity_id IS NOT NULL AND balance_due>0
+  ) THEN RAISE EXCEPTION 'Select a company before allocating across bills'; END IF;
+  FOR r IN SELECT * FROM transactions t WHERE t.entity_id=party AND t.type=direction
+    AND (t.business_entity_id IS NULL OR t.business_entity_id=biz)
+    AND t.balance_due>0 AND (target='auto_opening' OR target='txn:'||t.id)
+    AND COALESCE(t.custom_data->>'is_credit_settlement','false')<>'true'
+    ORDER BY (COALESCE(t.custom_data->>'is_opening_balance','')='true' OR
+      concat_ws(' ',t.notes,t.reference,t.custom_data->>'bill_number') ~* 'opening[[:space:]]*bal') DESC,t.date,t.id FOR UPDATE
+  LOOP
+    part:=least(remaining,r.balance_due);
+    UPDATE transactions SET paid_amount=coalesce(paid_amount,0)+part,balance_due=balance_due-part,
+      credit_status=CASE WHEN balance_due=part THEN 'PAID' ELSE 'PARTIAL' END WHERE id=r.id;
+    result:=result||jsonb_build_object('txn',r.id,'amount',part);
+    remaining:=remaining-part;
+    EXIT WHEN remaining=0;
+  END LOOP;
+  IF remaining>0 THEN
+    FOR r IN SELECT * FROM vouchers v WHERE v.party_entity_id=party AND v.status='posted'
+      AND v.voucher_type=CASE WHEN direction='IN' THEN 'sales' ELSE 'purchase' END
+      AND (v.business_entity_id=biz OR (biz IS NULL AND target=v.id))
+      AND v.balance_due>0 AND (target='auto_opening' OR target=v.id)
+      ORDER BY v.voucher_date,v.id FOR UPDATE
+    LOOP
+      part:=least(remaining,r.balance_due);
+      UPDATE vouchers SET paid_amount=paid_amount+part,balance_due=balance_due-part,
+        payment_status=CASE WHEN balance_due=part THEN 'paid' ELSE 'partial' END,updated_at=now() WHERE id=r.id;
+      result:=result||jsonb_build_object('voucher',r.id,'amount',part);
+      remaining:=remaining-part;
+      EXIT WHEN remaining=0;
+    END LOOP;
+  END IF;
+  IF remaining>0 THEN RAISE EXCEPTION 'Amount exceeds available bills by %. Check the company and outstanding balance or choose on-account.',remaining; END IF;
+  RETURN result;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.reverse_allocations(items jsonb)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE item jsonb; part numeric;
+BEGIN
+  FOR item IN SELECT value FROM jsonb_array_elements(items) LOOP
+    part:=(item->>'amount')::numeric;
+    IF item ? 'voucher' THEN
+      UPDATE vouchers SET paid_amount=paid_amount-part,balance_due=balance_due+part,
+        payment_status=CASE WHEN paid_amount=part THEN 'unpaid' ELSE 'partial' END,updated_at=now()
+        WHERE id=item->>'voucher' AND paid_amount>=part AND status='posted';
+    ELSE
+      UPDATE transactions SET paid_amount=paid_amount-part,balance_due=balance_due+part,
+        credit_status=CASE WHEN paid_amount=part THEN 'UNPAID' ELSE 'PARTIAL' END
+        WHERE id=item->>'txn' AND paid_amount>=part;
+    END IF;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Settlement target changed. Reconcile before reversing.'; END IF;
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.record_credit_atomic(p jsonb)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE pid text:='cp_'||gen_random_uuid(); biz text:=p->>'business_entity_id'; party text:=p->>'entity_id';
+  direction text:=p->>'payment_type'; amt numeric:=round((p->>'amount')::numeric,2);
+  dt timestamptz:=coalesce((p->>'payment_date')::timestamptz,now());
+  target text:=coalesce(p->>'transaction_id','auto_opening'); items jsonb;
+BEGIN
+  IF target<>'auto_opening' AND NOT EXISTS(SELECT 1 FROM vouchers WHERE id=target) THEN target:='txn:'||target; END IF;
+  IF biz IS NULL THEN
+    SELECT business_entity_id INTO biz FROM vouchers WHERE id=target
+      UNION ALL SELECT business_entity_id FROM transactions WHERE 'txn:'||id=target LIMIT 1;
+  END IF;
+  items:=allocate_bills(biz,party,direction,target,amt);
+  IF biz IS NULL THEN
+    SELECT business_entity_id INTO biz FROM vouchers WHERE id IN (SELECT value->>'voucher' FROM jsonb_array_elements(items))
+      UNION ALL SELECT business_entity_id FROM transactions WHERE id IN (SELECT value->>'txn' FROM jsonb_array_elements(items)) AND business_entity_id IS NOT NULL LIMIT 1;
+  END IF;
+  INSERT INTO credit_payments(id,business_entity_id,transaction_id,entity_id,amount,payment_type,payment_date,notes,allocations)
+    VALUES(pid,biz,items->0->>'txn',party,amt,direction,dt,coalesce(p->>'notes','Credit Settlement')||
+    ' [BILL:'||coalesce(p->>'bill_number','')||coalesce('|'||(items->0->>'voucher'),'')||']',items);
+  INSERT INTO transactions(id,business_entity_id,type,amount,total_amount,paid_amount,date,entity_id,category_id,reference,notes,custom_data)
+    VALUES('txn_'||pid,biz,direction,amt,amt,amt,dt,party,(SELECT id FROM categories WHERE type IN (direction,'BOTH') LIMIT 1),
+      p->>'bill_number','Credit Settlement: '||coalesce(p->>'notes','Installment'),
+      jsonb_build_object('is_credit_settlement',true,'payment_id',pid,'bill_number',p->>'bill_number'));
+END $$;
+
+CREATE OR REPLACE FUNCTION public.reverse_credit_atomic(pid text)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE items jsonb;
+BEGIN
+  SELECT allocations INTO STRICT items FROM credit_payments WHERE id=pid FOR UPDATE;
+  IF items IS NULL THEN RAISE EXCEPTION 'Legacy payment has no allocation history. Reconcile before deleting.'; END IF;
+  PERFORM reverse_allocations(items);
+  DELETE FROM transactions WHERE custom_data->>'payment_id'=pid;
+  DELETE FROM credit_payments WHERE id=pid;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.guard_generated_journal(jid text)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+BEGIN
+  IF EXISTS(SELECT 1 FROM vouchers WHERE journal_entry_id=jid OR tds_journal_id=jid)
+    OR EXISTS(SELECT 1 FROM salary_records WHERE booking_journal_id=jid OR payment_journal_id=jid
+      OR disbursements @> jsonb_build_array(jsonb_build_object('journal',jid))) THEN
+    RAISE EXCEPTION 'Use the original voucher or salary record to change this generated journal';
+  END IF;
+END $$;
+
 -- FN 6.5: post_voucher_atomic (Combined Voucher, Inventory & GL Posting)
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.post_voucher_atomic(
@@ -1331,6 +1480,13 @@ BEGIN
         RAISE EXCEPTION 'Settlement imbalance: Total %, Paid %, Due %', v_total_amount, v_paid_amount, v_balance_due;
     END IF;
 
+    IF nullif(trim(v_vch_number),'') IS NULL THEN RAISE EXCEPTION 'Enter a voucher number'; END IF;
+    IF v_bank_acc_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM bank_accounts WHERE id=v_bank_acc_id
+        AND (business_entity_id IS NULL OR business_entity_id=v_biz_id)) THEN RAISE EXCEPTION 'Bank account belongs to a different company'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtext(v_biz_id||':'||v_vch_type||':'||lower(trim(v_vch_number))));
+    IF EXISTS(SELECT 1 FROM vouchers WHERE business_entity_id=v_biz_id AND voucher_type=v_vch_type AND lower(trim(voucher_number))=lower(trim(v_vch_number))) THEN
+      RAISE EXCEPTION 'Voucher number % already exists. Choose another number.',v_vch_number;
+    END IF;
     IF v_payment_method IN ('bank', 'cheque', 'upi') THEN
         v_cash_bank_acc := 'acc_bank';
     ELSE
@@ -1362,6 +1518,11 @@ BEGIN
         v_tax_amt    := COALESCE((v_line_elem->>'tax_amount')::numeric, 0);
         v_line_total := COALESCE((v_line_elem->>'line_total')::numeric, 0);
         v_unit_cost  := COALESCE((v_line_elem->>'unit_cost')::numeric, 0);
+        IF v_vch_type='sales' AND v_prod_id IS NOT NULL THEN
+          SELECT coalesce(avg_cost,0) INTO v_unit_cost FROM stock_balances WHERE business_entity_id=v_biz_id
+            AND product_id=v_prod_id AND variant_id IS NOT DISTINCT FROM v_var_id FOR UPDATE;
+          v_unit_cost:=coalesce(v_unit_cost,0);
+        END IF;
         v_deb_acc    := v_line_elem->>'debit_account_id';
         v_cred_acc   := v_line_elem->>'credit_account_id';
 
@@ -1513,7 +1674,7 @@ BEGIN
         );
 
         INSERT INTO public.journal_lines (journal_id, account_id, debit_amount, credit_amount, narration)
-        VALUES (v_je_id, 'acc_misc_expense', v_total_amount, 0, 'Operating expense debited');
+        VALUES (v_je_id, coalesce(v_deb_acc,'acc_misc_expense'), v_total_amount, 0, 'Operating expense debited');
         INSERT INTO public.journal_lines (journal_id, account_id, debit_amount, credit_amount, narration)
         VALUES (v_je_id, v_cash_bank_acc, 0, v_total_amount, 'Cash/Bank payment for expense');
     END IF;
@@ -1522,6 +1683,21 @@ BEGIN
     SET journal_entry_id = v_je_id
     WHERE id = v_voucher_id;
 
+    UPDATE vouchers SET upfront_amount=v_paid_amount,expense_category_id=p_voucher->>'expense_category_id'
+      WHERE id=v_voucher_id;
+    IF v_vch_type IN ('payment','receipt') THEN
+      IF coalesce((p_voucher->>'tds_amount')::numeric,0)<0 THEN RAISE EXCEPTION 'Invalid TDS amount'; END IF;
+      UPDATE vouchers SET settlement_target=coalesce(p_voucher->>'settlement_target','none'),
+        tds_amount=coalesce((p_voucher->>'tds_amount')::numeric,0),
+        allocations=allocate_bills(v_biz_id,v_party_id,CASE WHEN v_vch_type='receipt' THEN 'IN' ELSE 'OUT' END,
+          coalesce(p_voucher->>'settlement_target','none'), v_total_amount+coalesce((p_voucher->>'tds_amount')::numeric,0))
+      WHERE id=v_voucher_id;
+      IF (p_voucher->>'tds_amount')::numeric>0 THEN
+        IF p_voucher#>'{tds,lines}' IS NULL THEN RAISE EXCEPTION 'Missing TDS journal'; END IF;
+        UPDATE vouchers SET tds_journal_id=post_journal_entry(v_biz_id,v_vch_date,p_voucher#>>'{tds,reference}',
+          p_voucher#>>'{tds,narration}',p_voucher#>'{tds,lines}') WHERE id=v_voucher_id;
+      END IF;
+    END IF;
     RETURN v_voucher_id;
 END;
 $$;
@@ -1561,6 +1737,14 @@ BEGIN
         RAISE EXCEPTION 'Cannot cancel voucher %: reconciled in bank statements.', p_voucher_id;
     END IF;
 
+    IF v_vch.voucher_type IN ('receipt','payment') AND v_vch.allocations IS NULL THEN
+      RAISE EXCEPTION 'Legacy payment has no recorded allocation. Reconcile it before editing or cancelling.';
+    END IF;
+    IF v_vch.paid_amount>v_vch.upfront_amount THEN RAISE EXCEPTION 'Reverse linked payments first'; END IF;
+    PERFORM reverse_allocations(v_vch.allocations);
+    IF v_vch.tds_journal_id IS NOT NULL THEN
+      UPDATE journal_entries SET status='cancelled' WHERE id=v_vch.tds_journal_id;
+    END IF;
     -- Reverse stock movements
     FOR v_move IN
         SELECT * FROM public.stock_movements
@@ -1660,6 +1844,7 @@ BEGIN
         p_reference_id       := p_production_id,
         p_reference_type     := 'production_cancellation',
         p_narration          := 'Reversal of plywood produced for cancelled production entry ' || p_production_id,
+        p_unit_cost          := coalesce((SELECT unit_cost FROM stock_movements WHERE id=v_prod.plywood_movement_id),0),
         p_movement_date      := NOW()
     );
 
@@ -1683,6 +1868,7 @@ AS $$
 DECLARE
     v_entry public.journal_entries%ROWTYPE;
 BEGIN
+    PERFORM guard_generated_journal(p_journal_id);
     SELECT * INTO v_entry
     FROM public.journal_entries
     WHERE id = p_journal_id
@@ -1701,6 +1887,7 @@ BEGIN
         RAISE EXCEPTION 'Cannot cancel journal entry %: reconciled in bank reconciliation.', p_journal_id;
     END IF;
 
+    PERFORM reverse_allocations(v_entry.allocations);
     UPDATE public.journal_entries
     SET status = 'cancelled'
     WHERE id = p_journal_id;
@@ -1728,6 +1915,7 @@ DECLARE
     debit  NUMERIC := 0;
     credit NUMERIC := 0;
 BEGIN
+    PERFORM guard_generated_journal(p_journal_id);
     SELECT * INTO v_entry
     FROM public.journal_entries
     WHERE id = p_journal_id
@@ -1738,6 +1926,7 @@ BEGIN
     END IF;
     IF v_entry.status = 'cancelled' THEN
         RAISE EXCEPTION 'Cannot edit cancelled journal entry %', p_journal_id;
+    ELSIF v_entry.allocations IS NOT NULL THEN RAISE EXCEPTION 'Cancel and repost a settled TDS journal';
     END IF;
     IF EXISTS (
         SELECT 1 FROM public.bank_reconciliation_matches
@@ -1890,6 +2079,7 @@ BEGIN
         bank_account_id    = p_bank_id,
         payment_reference  = p_reference,
         payment_date       = p_date,
+        disbursements = coalesce(disbursements,'[]') || jsonb_build_object('amount',p_amount,'bank',p_bank_id,'method',p_method,'journal',jid,'date',p_date,'reference',p_reference),
         payment_journal_id = jid
     WHERE id = p_record_id;
     IF p_bank_id IS NOT NULL THEN
@@ -2031,9 +2221,9 @@ AS $$
         a.id           AS account_id,
         a.name         AS account_name,
         a.account_type AS account_type,
-        COALESCE(SUM(jl.debit_amount), 0)  AS total_debit,
-        COALESCE(SUM(jl.credit_amount), 0) AS total_credit,
-        COALESCE(SUM(jl.debit_amount), 0) - COALESCE(SUM(jl.credit_amount), 0) AS net_balance
+        COALESCE(SUM(jl.debit_amount) FILTER (WHERE je.id IS NOT NULL), 0)  AS total_debit,
+        COALESCE(SUM(jl.credit_amount) FILTER (WHERE je.id IS NOT NULL), 0) AS total_credit,
+        COALESCE(SUM(jl.debit_amount) FILTER (WHERE je.id IS NOT NULL), 0) - COALESCE(SUM(jl.credit_amount) FILTER (WHERE je.id IS NOT NULL), 0) AS net_balance
     FROM public.accounts a
     LEFT JOIN public.journal_lines jl ON jl.account_id = a.id
     LEFT JOIN public.journal_entries je ON je.id = jl.journal_id
@@ -2042,8 +2232,8 @@ AS $$
         AND je.entry_date BETWEEN p_from_date AND p_to_date
     WHERE a.is_active = true
     GROUP BY a.id, a.name, a.account_type
-    HAVING COALESCE(SUM(jl.debit_amount), 0) > 0
-        OR COALESCE(SUM(jl.credit_amount), 0) > 0
+    HAVING COALESCE(SUM(jl.debit_amount) FILTER (WHERE je.id IS NOT NULL), 0) > 0
+        OR COALESCE(SUM(jl.credit_amount) FILTER (WHERE je.id IS NOT NULL), 0) > 0
     ORDER BY a.account_type, a.name;
 $$;
 
@@ -2143,8 +2333,8 @@ AS $$
         ), 0)
         + COALESCE((
             SELECT SUM(
-                CASE WHEN v.voucher_type IN ('sales', 'receipt') THEN v.paid_amount
-                     ELSE -v.paid_amount
+                CASE WHEN v.voucher_type IN ('sales', 'receipt') THEN coalesce(v.upfront_amount,v.paid_amount)
+                     ELSE -coalesce(v.upfront_amount,v.paid_amount)
                 END
             )
             FROM public.vouchers v
@@ -2153,11 +2343,9 @@ AS $$
               AND v.payment_method IN ('bank', 'cheque', 'upi')
         ), 0)
         - COALESCE((
-            SELECT SUM(s.paid_amount)
-            FROM public.salary_records s
-            WHERE s.bank_account_id = p_bank_account_id
-              AND s.status IN ('partial', 'paid')
-              AND s.payment_method IN ('bank', 'cheque', 'upi')
+            SELECT SUM((d->>'amount')::numeric)
+            FROM public.salary_records s CROSS JOIN LATERAL jsonb_array_elements(s.disbursements) d
+            WHERE d->>'bank'=p_bank_account_id AND s.status IN ('partial','paid') AND d->>'method' IN ('bank','cheque','upi')
         ), 0),
         2
     );
@@ -2364,6 +2552,13 @@ DECLARE
     v_bank_ids TEXT[];
     v_bank_account_id TEXT;
 BEGIN
+    IF EXISTS (SELECT 1 FROM (
+      SELECT allocations FROM vouchers WHERE status='posted'
+      UNION ALL SELECT allocations FROM journal_entries WHERE status='posted'
+      UNION ALL SELECT allocations FROM credit_payments
+    ) a CROSS JOIN LATERAL jsonb_array_elements(a.allocations) i WHERE i->>'txn'=ANY(p_ids))
+      OR EXISTS(SELECT 1 FROM transactions WHERE id=ANY(p_ids) AND custom_data->>'payment_id' IS NOT NULL)
+    THEN RAISE EXCEPTION 'Reverse the linked payment first in Credits or Vouchers'; END IF;
     SELECT ARRAY_AGG(DISTINCT NULLIF(t.custom_data->>'bank_account_id', ''))
     INTO v_bank_ids
     FROM public.transactions t
@@ -2524,6 +2719,7 @@ AS $$
 DECLARE
     v_je public.journal_entries%ROWTYPE;
 BEGIN
+    PERFORM guard_generated_journal(p_journal_id);
     SELECT * INTO v_je FROM public.journal_entries WHERE id = p_journal_id FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Journal entry % was not found', p_journal_id;
@@ -2847,6 +3043,124 @@ CREATE POLICY "seq_select" ON public.voucher_sequences FOR SELECT TO public, ano
 CREATE POLICY "seq_upsert" ON public.voucher_sequences FOR ALL TO public, anon, authenticated USING (true) WITH CHECK (true);
 
 -- =========================================================================
+-- Delete and repost in one transaction. Preserve the voucher ID and any linked payments.
+CREATE OR REPLACE FUNCTION public.replace_voucher_atomic(p_voucher jsonb,p_lines jsonb)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE orig vouchers%rowtype; vid text:=p_voucher->>'id'; settled numeric; previous_lines jsonb;
+BEGIN
+  SELECT * INTO STRICT orig FROM vouchers WHERE id=vid AND status='posted' FOR UPDATE;
+  IF orig.voucher_type<>p_voucher->>'voucher_type' THEN RAISE EXCEPTION 'Voucher type changed'; END IF;
+  settled:=orig.paid_amount-coalesce(orig.upfront_amount,orig.paid_amount);
+  IF settled>0 AND (orig.party_entity_id IS DISTINCT FROM p_voucher->>'party_entity_id'
+      OR orig.business_entity_id<>p_voucher->>'business_entity_id' OR settled>(p_voucher->>'balance_due')::numeric)
+    THEN RAISE EXCEPTION 'Reverse linked settlements before changing the party or reducing the outstanding amount'; END IF;
+  SELECT jsonb_agg(to_jsonb(l)) INTO previous_lines FROM voucher_lines l WHERE voucher_id=vid;
+  -- Temporarily permit the reversal for a replacement. The same ID is restored below.
+  UPDATE vouchers SET upfront_amount=paid_amount WHERE id=vid;
+  PERFORM delete_voucher_atomic(vid);
+  UPDATE stock_movements SET reference_id=vid||':revision:'||txid_current() WHERE reference_id=vid
+    AND reference_type IN ('voucher','voucher_cancellation');
+  PERFORM post_voucher_atomic(p_voucher,p_lines);
+  UPDATE vouchers SET created_at=orig.created_at, paid_amount=paid_amount+settled,balance_due=balance_due-settled,
+    payment_status=CASE WHEN balance_due=settled THEN 'paid' WHEN paid_amount+settled>0 THEN 'partial' ELSE 'unpaid' END
+    WHERE id=vid;
+  INSERT INTO edit_audit_logs(entity_type,record_id,old_values,new_values)
+    VALUES('vouchers',vid,to_jsonb(orig)||jsonb_build_object('lines',previous_lines),p_voucher||jsonb_build_object('lines',p_lines));
+  RETURN vid;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.post_settled_journal(p jsonb)
+RETURNS text LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE jid text;
+BEGIN
+  jid:=post_journal_entry(p->>'business_entity_id',(p->>'entry_date')::timestamptz,p->>'reference',p->>'narration',p->'lines');
+  UPDATE journal_entries SET allocations=allocate_bills(business_entity_id,p->>'party',p->>'direction',p->>'target',total_debit)
+    WHERE id=jid;
+  RETURN jid;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.sync_voucher_bank() RETURNS trigger LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE bid text;
+BEGIN
+ FOR bid IN SELECT DISTINCT x FROM unnest(ARRAY[OLD.bank_account_id,NEW.bank_account_id]) x
+    WHERE x IS NOT NULL ORDER BY x LOOP
+   IF EXISTS(SELECT 1 FROM bank_accounts WHERE id=bid) THEN PERFORM refresh_bank_account_balance(bid); END IF;
+ END LOOP;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS voucher_bank_change ON public.vouchers;
+CREATE TRIGGER voucher_bank_change AFTER INSERT OR DELETE OR UPDATE OF bank_account_id,upfront_amount,payment_method,status ON public.vouchers
+FOR EACH ROW EXECUTE FUNCTION public.sync_voucher_bank();
+
+CREATE OR REPLACE FUNCTION public.adjust_balance_atomic(p_id text, p_values numeric[], p_old numeric[], p_notes text)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE b stock_balances%rowtype; d numeric[]; sign int;
+BEGIN
+ SELECT * INTO STRICT b FROM stock_balances WHERE id=p_id FOR UPDATE;
+ IF ARRAY[b.qty_sheets,b.qty_sqft,b.qty_pieces,b.qty_other] IS DISTINCT FROM p_old THEN
+   RAISE EXCEPTION 'Stock changed. Refresh and try again.';
+ END IF;
+ IF array_length(p_values,1)<>4 OR 0>ANY(p_values) THEN RAISE EXCEPTION 'Invalid quantity'; END IF;
+ UPDATE stock_balances SET qty_sheets=p_values[1],qty_sqft=p_values[2],qty_pieces=p_values[3],qty_other=p_values[4],updated_at=now() WHERE id=p_id;
+ FOREACH sign IN ARRAY ARRAY[1,-1] LOOP
+  d:=ARRAY(SELECT greatest(0,sign*(p_values[i]-p_old[i])) FROM generate_series(1,4) i);
+  IF 0<ANY(d) THEN
+   INSERT INTO stock_movements(business_entity_id,product_id,variant_id,movement_type,qty_sheets,qty_sqft,qty_pieces,qty_other,reference_id,reference_type,narration)
+   VALUES(b.business_entity_id,b.product_id,b.variant_id,CASE WHEN sign=1 THEN 'adjustment_in' ELSE 'adjustment_out' END,d[1],d[2],d[3],d[4],p_id,'manual',p_notes);
+  END IF;
+ END LOOP;
+END $$;
+
+-- Use the cost of sold stock and accrued payroll. Exclude transfers and repayments.
+CREATE OR REPLACE FUNCTION public.profit_summary(p_biz text,p_start timestamptz,p_end timestamptz)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path=public AS $$
+WITH docs AS (
+ SELECT * FROM vouchers WHERE status='posted' AND (p_biz IS NULL OR business_entity_id=p_biz)
+ AND voucher_date BETWEEN coalesce(p_start,'-infinity') AND coalesce(p_end,'infinity')
+), quick AS (
+ SELECT * FROM transactions t WHERE (p_biz IS NULL OR business_entity_id=p_biz)
+ AND date BETWEEN coalesce(p_start,'-infinity') AND coalesce(p_end,'infinity')
+ AND NOT coalesce(custom_data->>'is_credit_settlement','false')='true'
+ AND NOT coalesce(custom_data->>'is_opening_balance','false')='true'
+ AND NOT coalesce(custom_data->>'is_statement_imported','false')='true'
+ AND coalesce(category_id,'') NOT IN ('cat_bank_deposit','cat_settle_in','cat_settle_out')
+ AND NOT EXISTS (SELECT 1 FROM vouchers WHERE source_transaction_id=t.id)
+), manual AS (
+ SELECT a.account_type,l.credit_amount-l.debit_amount AS net
+ FROM journal_entries j JOIN journal_lines l ON l.journal_id=j.id JOIN accounts a ON a.id=l.account_id
+ WHERE j.status='posted' AND (p_biz IS NULL OR j.business_entity_id=p_biz)
+ AND j.entry_date BETWEEN coalesce(p_start,'-infinity') AND coalesce(p_end,'infinity')
+ AND NOT EXISTS(SELECT 1 FROM vouchers WHERE journal_entry_id=j.id OR tds_journal_id=j.id)
+ AND NOT EXISTS(SELECT 1 FROM salary_records WHERE booking_journal_id=j.id OR id=j.reference)
+)
+SELECT jsonb_build_object(
+ 'sales',coalesce((SELECT sum(subtotal) FROM docs WHERE voucher_type='sales'),0)
+    +coalesce((SELECT sum(coalesce(total_amount,amount)) FROM quick WHERE type='IN'),0)
+    +coalesce((SELECT sum(net) FROM manual WHERE account_type='income'),0),
+ 'cost',coalesce((SELECT sum(CASE WHEN v.voucher_type='sales' THEN l.quantity*l.unit_cost
+     WHEN v.voucher_type='purchase' AND l.product_id IS NULL THEN l.line_total-l.tax_amount ELSE 0 END)
+     FROM docs v JOIN voucher_lines l ON v.id=l.voucher_id),0),
+ 'expenses',coalesce((SELECT sum(subtotal) FROM docs WHERE voucher_type='expense'),0)
+    +coalesce((SELECT sum(coalesce(total_amount,amount)) FROM quick WHERE type='OUT'),0)
+    -coalesce((SELECT sum(net) FROM manual WHERE account_type='expense'),0)
+    +coalesce((SELECT sum(booked_amount) FROM salary_records WHERE status<>'cancelled' AND (p_biz IS NULL OR business_entity_id=p_biz)
+       AND voucher_date BETWEEN coalesce(p_start,'-infinity') AND coalesce(p_end,'infinity')),0))
+$$;
+
+-- Clear only explicit credit records. Reverse their allocations first, atomically.
+CREATE OR REPLACE FUNCTION public.clear_party_credits(p_party text,p_company text)
+RETURNS void LANGUAGE plpgsql SET search_path=public AS $$
+DECLARE cid text; affected text[];
+BEGIN
+  FOR cid IN SELECT id FROM credit_payments WHERE entity_id=p_party
+    AND (p_company IS NULL OR business_entity_id=p_company) ORDER BY payment_date DESC FOR UPDATE LOOP
+    PERFORM reverse_credit_atomic(cid);
+  END LOOP;
+  SELECT array_agg(id) INTO affected FROM transactions WHERE entity_id=p_party
+    AND (p_company IS NULL OR business_entity_id=p_company) AND custom_data->>'is_credit_initial'='true';
+  IF affected IS NOT NULL THEN PERFORM delete_transactions_atomic(affected); END IF;
+END $$;
+
 -- 9. PERMISSIONS GRANT
 -- =========================================================================
 GRANT USAGE ON SCHEMA public TO anon, authenticated;

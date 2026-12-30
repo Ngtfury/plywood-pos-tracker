@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/dates";
 import { useState, useEffect, useMemo } from "react";
 import { useStore } from "@/store";
 import { BusinessEntitySelector } from "@/components/erp/BusinessEntitySelector";
@@ -53,7 +54,7 @@ export function Salary() {
   // Booking Modal
   const [bookDialogOpen, setBookDialogOpen] = useState(false);
   const [bookSubmitting, setBookSubmitting] = useState(false);
-  const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [voucherDate, setVoucherDate] = useState(() => localDay());
   const [salaryMonth, setSalaryMonth] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -71,7 +72,7 @@ export function Salary() {
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState<"cash" | "bank" | "upi">("bank");
   const [payBankId, setPayBankId] = useState("");
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [payDate, setPayDate] = useState(() => localDay());
   const [payRef, setPayRef] = useState("");
   const [payValidationError, setPayValidationError] = useState("");
 
@@ -116,7 +117,7 @@ export function Salary() {
       alert("Please select an Operating Business Entity from the top header.");
       return;
     }
-    setVoucherDate(new Date().toISOString().split("T")[0]);
+    setVoucherDate(localDay());
     setSalaryMonth(selectedMonth);
     setSalaryFrequency("monthly");
     setPayeeType("employee");
@@ -196,7 +197,7 @@ export function Salary() {
     setPayAmount(rec.pending_amount.toString());
     setPayMethod("bank");
     setPayBankId(rec.bank_account_id || bankAccounts[0]?.id || "");
-    setPayDate(new Date().toISOString().split("T")[0]);
+    setPayDate(localDay());
     setPayRef("");
     setPayValidationError("");
     setPayDialogOpen(true);
@@ -247,7 +248,7 @@ export function Salary() {
 
   const handleOpenEdit = (rec: SalaryRecord) => {
     setEditingRecord(rec);
-    setEditVoucherDate(rec.voucher_date ? rec.voucher_date.split("T")[0] : new Date().toISOString().split("T")[0]);
+    setEditVoucherDate(rec.voucher_date ? rec.voucher_date.split("T")[0] : localDay());
     setEditSalaryMonth(rec.salary_month);
     setEditSalaryFrequency(rec.salary_frequency || "monthly");
     setEditPayeeType(rec.payee_type);
