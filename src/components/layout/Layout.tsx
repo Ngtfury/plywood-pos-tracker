@@ -222,22 +222,22 @@ export function Layout() {
   return (
     <div className="flex h-screen w-full bg-background font-sans">
       <Sidebar />
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <OfflineIndicator />
-        <main className="flex-1 overflow-y-auto overflow-x-hidden relative">
-        <AnimatePresence>
-          <motion.div 
-            key={location.pathname}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15, ease: "easeInOut" }}
-            className="h-full p-8 w-full absolute top-0 left-0"
-          >
-            <Outlet />
-          </motion.div>
-        </AnimatePresence>
-      </main>
+        <main className="flex-1 overflow-y-auto overflow-x-hidden min-h-0">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={location.pathname}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.12, ease: "easeInOut" }}
+              className="min-h-full p-6 sm:p-8 pb-16 w-full"
+            >
+              <Outlet />
+            </motion.div>
+          </AnimatePresence>
+        </main>
       </div>
       
       <QuickEntryModal 

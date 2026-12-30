@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/accounting";
 import { getProducts, getProductVariants, getUnitsOfMeasurement, getStockBalances, getStockMovements } from "@/lib/db/inventory";
 import { getEntities } from "@/lib/db/queries";
+import { printCurrentModalDocument } from "@/lib/print";
 import type { Entity } from "@/lib/db/queries";
 
 interface SalesFormLine {
@@ -976,7 +977,7 @@ export function SalesVoucher() {
       </div>
 
       {/* Table */}
-      <Card>
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
           {loading ? (
             <IosLoadingView text="Loading sales vouchers..." />
@@ -1010,7 +1011,7 @@ export function SalesVoucher() {
                   <TableHead className="text-right">Paid</TableHead>
                   <TableHead className="text-right">Balance</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1097,16 +1098,16 @@ export function SalesVoucher() {
                         <TableCell className="text-right text-xs text-emerald-500 font-mono">{fmt(v.paid_amount)}</TableCell>
                         <TableCell className="text-right text-xs text-rose-500 font-mono">{fmt(v.balance_due)}</TableCell>
                         <TableCell>{paymentStatusBadge(v.payment_status)}</TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
                             <Button
-                              variant="ghost"
+                              variant="outline"
                               size="sm"
-                              className="h-7 px-2 text-blue-400 hover:text-blue-300"
+                              className="h-7 px-2 text-xs text-blue-400 border-blue-500/30 hover:bg-blue-500/10 hover:text-blue-300 cursor-pointer"
                               title="Edit Sales Voucher"
                               onClick={() => handleOpenEdit(v.id)}
                             >
-                              <Pencil className="h-3.5 w-3.5" />
+                              <Pencil className="h-3.5 w-3.5 mr-1" /> Edit
                             </Button>
                             <Button
                               variant="ghost"
@@ -2059,7 +2060,7 @@ export function SalesVoucher() {
                   variant="default"
                   size="sm"
                   className="gap-2"
-                  onClick={() => window.print()}
+                  onClick={printCurrentModalDocument}
                 >
                   <Printer className="h-4 w-4" />
                   Print / Save PDF
@@ -2073,7 +2074,7 @@ export function SalesVoucher() {
               <IosLoadingView text="Loading invoice..." />
             </div>
           ) : (
-            <div id="printable-tax-invoice" className="bg-white text-black p-6 rounded border font-sans text-xs space-y-3 shadow-sm print:border-none print:shadow-none print:p-2">
+            <div id="printable-tax-invoice" className="printable-document bg-white text-black p-6 rounded border font-sans text-xs space-y-3 shadow-sm print:border-none print:shadow-none print:p-2">
               {(() => {
                 const pvMeta = parseVoucherReference(printVoucher.reference);
                 const sellerGstin = printVoucher.business_entity_gstin || "32AABFI5247A1Z1";
@@ -2481,7 +2482,7 @@ export function SalesVoucher() {
                 variant="default"
                 size="sm"
                 className="gap-2"
-                onClick={() => window.print()}
+                onClick={printCurrentModalDocument}
               >
                 <Printer className="h-4 w-4" />
                 Print Register / Save PDF
@@ -2489,7 +2490,7 @@ export function SalesVoucher() {
             </div>
           </DialogHeader>
 
-          <div id="printable-sales-register" className="bg-white text-black p-6 rounded border font-sans text-xs space-y-4 shadow-sm print:border-none print:shadow-none print:p-2">
+          <div id="printable-sales-register" className="printable-document bg-white text-black p-6 rounded border font-sans text-xs space-y-4 shadow-sm print:border-none print:shadow-none print:p-2">
             {/* Report Header */}
             <div className="text-center border-b pb-3 space-y-1">
               <h1 className="text-base font-bold tracking-wider uppercase">
@@ -2593,7 +2594,7 @@ export function SalesVoucher() {
 
           <DialogFooter className="mt-4 print:hidden">
             <Button variant="outline" onClick={() => setRegisterPrintOpen(false)}>Close</Button>
-            <Button onClick={() => window.print()} className="gap-2">
+            <Button onClick={printCurrentModalDocument} className="gap-2">
               <Printer className="h-4 w-4" />
               Print Register
             </Button>

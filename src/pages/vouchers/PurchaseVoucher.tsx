@@ -30,6 +30,7 @@ import {
   formatVoucherReference, parseVoucherReference,
   numberToIndianWords, getHsnCodeForProduct, sqftToSqm,
 } from "@/lib/db/erp";
+import { printCurrentModalDocument } from "@/lib/print";
 import {
   getVouchers, getVoucherWithLines, insertVoucher, updateVoucher,
   getNextVoucherNumber, cancelVoucher, deleteVoucher,
@@ -674,8 +675,8 @@ export function PurchaseVoucher() {
           </div>
 
           {/* Vouchers Table */}
-          <Card>
-            <CardContent className="p-0 overflow-x-auto">
+          <Card className="overflow-hidden">
+            <CardContent className="p-0">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -690,7 +691,7 @@ export function PurchaseVoucher() {
                     <TableHead className="text-right">Paid (₹)</TableHead>
                     <TableHead className="text-right">Balance Due</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -755,16 +756,16 @@ export function PurchaseVoucher() {
                             {v.payment_status.toUpperCase()}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="sticky right-0 z-10 bg-card/95 backdrop-blur border-l border-border/60 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
                             <Button
-                              variant="ghost"
-                              size="icon"
+                              variant="outline"
+                              size="sm"
                               onClick={() => openEditVoucher(v)}
-                              className="h-7 w-7 text-blue-400 hover:text-blue-300 cursor-pointer"
+                              className="h-7 px-2 text-xs text-blue-400 border-blue-500/30 hover:bg-blue-500/10 hover:text-blue-300 cursor-pointer"
                               title="Edit Purchase Voucher"
                             >
-                              <Pencil className="h-3.5 w-3.5" />
+                              <Pencil className="h-3.5 w-3.5 mr-1" /> Edit
                             </Button>
                             <Button
                               variant="ghost"
@@ -1303,7 +1304,7 @@ export function PurchaseVoucher() {
                 <Printer className="h-5 w-5 text-primary" />
                 Purchase Voucher PDF Preview (Tally Format)
               </DialogTitle>
-              <Button size="sm" onClick={() => window.print()} className="gap-2">
+              <Button size="sm" onClick={printCurrentModalDocument} className="gap-2">
                 <Printer className="h-4 w-4" /> Print / Save PDF
               </Button>
             </div>
@@ -1316,7 +1317,7 @@ export function PurchaseVoucher() {
             const pvSplit = pvMeta.taxSplit;
             const totalQty = (printVoucher.lines || []).reduce((s, l) => s + (Number(l.quantity) || 0), 0);
             return (
-              <div className="bg-white text-black p-6 rounded border font-sans text-xs space-y-3 shadow-sm print:border-none print:shadow-none print:p-2">
+              <div id="printable-purchase-voucher" className="printable-document bg-white text-black p-6 rounded border font-sans text-xs space-y-3 shadow-sm print:border-none print:shadow-none print:p-2">
                 <div className="text-center border-b border-black/80 pb-2">
                   <div className="text-[11px] font-bold uppercase tracking-wider">PURCHASE VOUCHER</div>
                   <h1 className="text-xl font-bold uppercase">{printVoucher.business_entity_name || "Novix Cloud ERP"}</h1>

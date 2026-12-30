@@ -106,24 +106,61 @@ export async function getVouchers(params: {
 
 export async function getVoucherWithLines(voucherId: string): Promise<Voucher | null> {
   const supabase = getSupabase();
-  const { data, error } = await supabase
+  let data: any = null;
+  let error: any = null;
+
+  // Primary query with full joined metadata (NO duplicate voucher_lines embed!)
+  const primary = await supabase
     .from('vouchers')
     .select(`
       *,
       business_entities(name, gstin, address, phone),
       entities(name, type, gstin, address, phone),
       bank_accounts(bank_name, account_no, ifsc, branch_name),
-      voucher_lines(id, product_id, variant_id, description, unit, quantity, quantity_sqft, rate, tax_percent, tax_amount, line_total),
       voucher_lines(
         *,
-        products(name),
+        products(name, brand, category),
         product_variants(size, thickness, sqft_per_sheet)
       )
     `)
     .eq('id', voucherId)
     .single();
 
-  if (error || !data) return null;
+  data = primary.data;
+  error = primary.error;
+
+  // Resilient fallback if an optional joined column is absent in an older schema cache
+  if (error || !data) {
+    console.warn('Primary getVoucherWithLines failed, retrying fallback:', error?.message);
+    const [vRes, lRes] = await Promise.all([
+      supabase.from('vouchers').select('*').eq('id', voucherId).single(),
+      supabase.from('voucher_lines').select('*').eq('voucher_id', voucherId).order('line_no', { ascending: true }),
+    ]);
+    if (vRes.error || !vRes.data) {
+      console.error('Fallback getVoucherWithLines failed:', vRes.error?.message);
+      return null;
+    }
+    const v = vRes.data as any;
+    const [beRes, entRes, bankRes] = await Promise.all([
+      v.business_entity_id
+        ? supabase.from('business_entities').select('name, gstin, address, phone').eq('id', v.business_entity_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      v.party_entity_id
+        ? supabase.from('entities').select('name, type, gstin, address, phone').eq('id', v.party_entity_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      v.bank_account_id
+        ? supabase.from('bank_accounts').select('bank_name, account_no, ifsc, branch_name').eq('id', v.bank_account_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+    data = {
+      ...v,
+      business_entities: beRes.data,
+      entities: entRes.data,
+      bank_accounts: bankRes.data,
+      voucher_lines: lRes.data || [],
+    };
+  }
+
   const r = data as any;
   const meta = parseVoucherReference(r.reference);
   return {

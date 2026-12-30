@@ -88,3 +88,73 @@
   animation: ios-spinner-fade 1s linear infinite;
 }
 
+/* ========================================================= */
+/* PRINT STYLES (Tally Tax Invoice / Purchase Voucher PDF)   */
+/* Prevents blank pages from Radix Dialog portals & h-screen */
+/* ========================================================= */
+@media print {
+  @page {
+    size: A4;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-document > #root {
+    display: none !important;
+  }
+
+  body.printing-document [data-radix-portal] {
+    display: block !important;
+    position: static !important;
+  }
+
+  /* Hide Radix dialog backdrop overlay */
+  body.printing-document [data-radix-portal] > div[data-state="open"]:not([role="dialog"]) {
+    display: none !important;
+  }
+
+  body.printing-document [role="dialog"] {
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    display: block !important;
+  }
+
+  .printable-document {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print\:hidden {
+    display: none !important;
+  }
+}
+
